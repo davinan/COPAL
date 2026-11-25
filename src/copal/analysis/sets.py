@@ -11,13 +11,14 @@ empty".
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import pandas as pd
 
-from copal.analysis import pipeline as _pipeline
+from copal.analysis.normalization import load_no_leakage_names, normalize_labels, normalize_ligands
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ def load_no_leakage_union(paths: Iterable[Path]) -> frozenset[str]:
     """Union of `refahl_id` values across one or more curated no-leakage CSVs."""
     union: set[str] = set()
     for p in paths:
-        union |= _pipeline.load_no_leakage_names(Path(p))
+        union |= load_no_leakage_names(Path(p))
     return frozenset(union)
 
 
@@ -113,29 +114,6 @@ def _apply_suffix_filter(
     return labels[~mask]
 
 
-def _normalize_labels_only(labels_raw: pd.DataFrame) -> pd.DataFrame:
-    """Apply the labels-half of `pipeline.normalize_inputs` without touching rankings/ligands."""
-    labels_norm = labels_raw.copy()
-    labels_norm["LuxR_name"] = labels_norm["refahl_id"].apply(_pipeline.normalize_token)
-    labels_norm["split"] = labels_norm["split"].astype(str)
-    labels_norm["confidence"] = pd.to_numeric(
-        labels_norm["refahl_confidence_rating"], errors="coerce"
-    )
-    labels_norm["true_ahl_id"] = labels_norm["true_ahl_id"].apply(
-        _pipeline.normalize_optional_token
-    )
-    return labels_norm[
-        ["LuxR_name", "split", "confidence", "true_ahl_id", "true_ahl_abbrev"]
-    ].drop_duplicates()
-
-
-def _normalize_ligands(ligands_raw: pd.DataFrame) -> pd.DataFrame:
-    """Apply the ligands-half of `pipeline.normalize_inputs`."""
-    ligands_norm = ligands_raw.copy()
-    ligands_norm["AHLid"] = ligands_norm["AHLid"].apply(_pipeline.normalize_token)
-    return ligands_norm
-
-
 def load_set(
     spec: BenchmarkSetSpec,
     labels_path: Path | None,
@@ -153,7 +131,7 @@ def load_set(
             columns=["LuxR_name", "split", "confidence", "true_ahl_id", "true_ahl_abbrev"]
         )
     else:
-        labels = _normalize_labels_only(pd.read_csv(labels_path))
+        labels = normalize_labels(pd.read_csv(labels_path))
         labels = _apply_suffix_filter(labels, spec.exclude_suffixes)
         labels = _apply_split_filter(labels, spec.splits)
         labels = _apply_confidence_filter(labels, spec.confidences)
@@ -166,7 +144,7 @@ def load_set(
     if ligands_path is None:
         ligands = pd.DataFrame(columns=["AHLid", "abbreviation", "subcategory"])
     else:
-        ligands = _normalize_ligands(pd.read_csv(ligands_path))
+        ligands = normalize_ligands(pd.read_csv(ligands_path))
 
     name_lookup = frozenset(labels["LuxR_name"].astype(str).tolist())
     provenance: dict[str, Any] = {

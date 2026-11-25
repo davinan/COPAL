@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 import hydra
 from hydra import compose, initialize_config_module
 from omegaconf import DictConfig, OmegaConf
 
-from copal.analysis import pipeline
+from copal.analysis.ranking import run_postprocess
 from copal.analysis.sets import from_omega, load_set
-
+from copal.analysis.workflow import run_analysis_for_set, run_full_ranking_for_set
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def _execute(cfg: DictConfig) -> None:
                 "analysis.skip.postprocess=false requires paths.input_csv to "
                 "point at a pre-collected predictions CSV."
             )
-        pipeline.run_postprocess(
+        run_postprocess(
             Path(input_csv_value),
             workflow_dir,
             Path(cfg.set.labels_path),
@@ -66,7 +66,7 @@ def _execute(cfg: DictConfig) -> None:
         )
 
     chem_sim_path = cfg.analysis.get("chem_sim_matrix")
-    pipeline.run_analysis_for_set(
+    run_analysis_for_set(
         bset=bset,
         workflow_dir=Path(cfg.paths.workflow_dir),
         output_root=Path(cfg.paths.output_root),
@@ -106,7 +106,7 @@ def _execute_full_ranking(cfg: DictConfig) -> None:
         bset.name, bset.n_luxrs(), len(bset.labels),
     )
 
-    pipeline.run_full_ranking_for_set(
+    run_full_ranking_for_set(
         bset=bset,
         workflow_dir=Path(cfg.paths.workflow_dir),
         output_root=Path(cfg.paths.output_root),

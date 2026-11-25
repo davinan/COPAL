@@ -7,8 +7,8 @@ Modules:
     compute_seqid  — sequence-identity leakage filter (BLAST + global align)
 """
 
-from copal.analysis.pipeline import run_analysis_for_set
 from copal.analysis.sets import BenchmarkSet, BenchmarkSetSpec, load_set
+from copal.analysis.workflow import run_analysis_for_set
 
 __all__ = [
     "BenchmarkSet",
