@@ -1,0 +1,24 @@
+name: CPU tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.9.3'
+      - name: Install locked dependencies and the built wheel
+        run: |
+          uv sync --locked --extra dev --no-install-project --python 3.12
+          uv build --wheel
+          uv pip install --no-deps dist/*.whl
+      - name: Run the suite outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
+          python -m pytest --import-mode=importlib -q "$GITHUB_WORKSPACE/tests"
