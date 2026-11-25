@@ -1,0 +1,4 @@
+LuxR_name,split,confidence,model_name,true_ahl_id,true_ahl_abbrev,true_ahl_abbrev,true_ahl_subcategory,AHL01,AHL02,AHL03,AHL04
+DEMO,RefAHL,1,AF3,AHL03,3OC8,3OC8,Medium,1.0,2.0,3.0,4.0
+DEMO,RefAHL,1,RF3,AHL03,3OC8,3OC8,Medium,4.0,2.0,1.0,3.0
+DEMO,RefAHL,1,Ensemble,AHL03,3OC8,3OC8,Medium,3.0,1.0,2.0,3.0
