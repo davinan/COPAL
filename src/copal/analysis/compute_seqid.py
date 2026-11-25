@@ -112,7 +112,7 @@ def _normalize_id_column(df: pd.DataFrame, candidates=("refahl_id", "receptor_id
     raise ValueError(f"CSV missing identifier column (tried {candidates}).")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--queries", type=Path, required=True,
                     help="CSV of query sequences (refahl_id|receptor_id, seq).")
@@ -132,7 +132,7 @@ def main() -> None:
                     help="Regex; query IDs matching it are excluded (case-insensitive).")
     ap.add_argument("--blast-bin", default=None,
                     help="Directory containing blastp/makeblastdb (default: dir of `which blastp`).")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     blast_bin = _resolve_blast_bin(args.blast_bin)
 

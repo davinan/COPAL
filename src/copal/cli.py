@@ -159,8 +159,6 @@ def seqid_filter(
     blast_bin: Path | None = typer.Option(None, "--blast-bin", file_okay=False),
 ) -> None:
     """BLAST + global-alignment leakage filter between query and reference sequences."""
-    import sys
-
     from copal.analysis.compute_seqid import main as seqid_main
 
     cli_args = [
@@ -174,12 +172,7 @@ def seqid_filter(
     if blast_bin is not None:
         cli_args += ["--blast-bin", str(blast_bin)]
 
-    saved = sys.argv
-    try:
-        sys.argv = ["copal-seqid-filter", *cli_args]
-        seqid_main()
-    finally:
-        sys.argv = saved
+    seqid_main(cli_args)
 
 
 @app.command()
@@ -191,8 +184,6 @@ def organize(
     stage_only: bool = typer.Option(False, "--stage-only"),
 ) -> None:
     """Move raw model outputs into a hierarchical predictions store."""
-    import sys
-
     from copal.organizer import main as organizer_main
 
     cli_args = [
@@ -205,12 +196,7 @@ def organize(
     if stage_only:
         cli_args.append("--stage-only")
 
-    saved = sys.argv
-    try:
-        sys.argv = ["copal-organize", *cli_args]
-        organizer_main()
-    finally:
-        sys.argv = saved
+    organizer_main(cli_args)
 
 
 if __name__ == "__main__":

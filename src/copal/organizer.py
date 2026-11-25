@@ -139,7 +139,7 @@ class Organizer:
         self._move_into(model_name, name, file_list, "confidences")
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     parser = ArgumentParser(description="Organize raw model predictions into a hierarchical store.")
     parser.add_argument("--pred-dir", type=Path, required=True,
                         help="Root containing AF3/, Boltz2/, RF3/ subdirs from inference.")
@@ -150,7 +150,7 @@ def main():
     parser.add_argument("--models", default="boltz2,af3,rf3",
                         help="Comma-separated subset of {boltz2,af3,rf3} to organize.")
     parser.add_argument("--stage-only", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     factory = {
         "af3": lambda p: AF3PathManager(p / "AF3"),
