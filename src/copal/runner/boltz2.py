@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from copal.runner.base import Manager, resolve_script_path
+from copal.runner.base import Manager
 
 
 class Boltz2Manager(Manager):
@@ -111,18 +111,6 @@ class Boltz2Manager(Manager):
             (x.parent.parent.parent.parent.name, x.name.split("_")[0])
             for x in self.out_dir.glob("*/*/*/*/*_model_0.cif")
         })
-
-    # -- command generation --------------------------------------------
-
-    def get_model_command(self) -> list[str]:
-        script = resolve_script_path(self.SCRIPT_ENV_VAR, self.SCRIPT_DEFAULT)
-        cmds = []
-        for chunk_dir in self.in_dir.iterdir():
-            if not chunk_dir.is_dir() or not any(chunk_dir.iterdir()):
-                continue
-            (self.out_dir / chunk_dir.name).mkdir(exist_ok=True)
-            cmds.append(f"{script} {chunk_dir} {self.out_dir / chunk_dir.name}")
-        return cmds
 
     def organize_data(self):
         pass

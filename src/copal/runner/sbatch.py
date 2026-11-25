@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from shlex import quote
 
 
 def make_sbatch_file(
@@ -24,13 +25,15 @@ def make_sbatch_file(
     """
     cmds_dir = Path(cmds_dir)
     cmds_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = cmds_dir / "logs"
+    log_dir.mkdir(exist_ok=True)
 
     sbatch = [
         "#!/bin/bash",
         f"#SBATCH --partition={partition}",
         f"#SBATCH --job-name={job_name}",
-        f"#SBATCH --output={cmds_dir/'logs'}/slurm-%A-%a.out",
-        f"#SBATCH --error={cmds_dir/'logs'}/slurm-%A-%a.err",
+        f"#SBATCH --output={quote(str(log_dir / 'slurm-%A-%a.out'))}",
+        f"#SBATCH --error={quote(str(log_dir / 'slurm-%A-%a.err'))}",
         f"#SBATCH --time={time}",
     ]
     if "bf" not in partition:
@@ -43,8 +46,9 @@ def make_sbatch_file(
     cmds_file = cmds_dir / f"{job_name}.cmds"
     sarray_file = cmds_dir / f"{job_name}.sbatch"
 
-    sbatch.append(f'CMD=$(sed -n "${{SLURM_ARRAY_TASK_ID}}p" {cmds_file})')
-    sbatch.append('echo "${CMD}" | bash')
+    cmds_path = quote(str(cmds_file))
+    sbatch.append(f'CMD=$(sed -n "${{SLURM_ARRAY_TASK_ID}}p" {cmds_path}) || exit 1')
+    sbatch.append('bash -c "$CMD"')
 
     # Trailing newline: the submit helper counts array tasks with `wc -l`,
     # which counts newlines — without it the last command is dropped.
@@ -52,7 +56,7 @@ def make_sbatch_file(
     sarray_file.write_text("\n".join(sbatch))
 
     submit_helper = cmds_dir / "submit_sarray.sh"
-    submit_cmd = f"sbatch -a 1-$(cat {cmds_file}| wc -l)%{max_parallel} {sarray_file}"
+    submit_cmd = f'sbatch -a "1-$(wc -l < {cmds_path})%{max_parallel}" {quote(str(sarray_file))}'
     submit_helper.write_text(submit_cmd + "\n")
 
     print("*" * 100)

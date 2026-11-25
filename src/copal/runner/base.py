@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import shlex
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -26,6 +27,9 @@ from copal.runner.sbatch import make_sbatch_file
 
 class Manager(ABC):
     """Abstract base class for one model's input / command management."""
+
+    SCRIPT_ENV_VAR: str
+    SCRIPT_DEFAULT: str
 
     def __init__(
         self,
@@ -52,9 +56,6 @@ class Manager(ABC):
 
     @abstractmethod
     def organize_data(self): ...
-
-    @abstractmethod
-    def get_model_command(self): ...
 
     @abstractmethod
     def get_pae_interface(self, name: str, chain_i: str, chain_j: str): ...
@@ -95,6 +96,18 @@ class Manager(ABC):
     # ------------------------------------------------------------------
     # Shared helpers
     # ------------------------------------------------------------------
+
+    def get_model_command(self) -> list[str]:
+        """Build one wrapper command per nonempty input chunk."""
+        script = resolve_script_path(self.SCRIPT_ENV_VAR, self.SCRIPT_DEFAULT)
+        commands = []
+        for chunk_dir in self.in_dir.iterdir():
+            if not chunk_dir.is_dir() or not any(chunk_dir.iterdir()):
+                continue
+            output = self.out_dir / chunk_dir.name
+            output.mkdir(exist_ok=True)
+            commands.append(shlex.join([script, str(chunk_dir), str(output)]))
+        return commands
 
     @staticmethod
     def next_chain_ids(n: int, start_index: int):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from copal.runner.base import Manager, resolve_script_path
+from copal.runner.base import Manager
 
 
 def _abs_msa_path(msa_path):
@@ -71,18 +71,6 @@ class AF3Manager(Manager):
             for x in self.out_dir.glob("*/*/*.cif")
             if (x.parent / f"{x.parent.name}_confidences.json").exists()
         })
-
-    # -- command generation --------------------------------------------
-
-    def get_model_command(self) -> list[str]:
-        script = resolve_script_path(self.SCRIPT_ENV_VAR, self.SCRIPT_DEFAULT)
-        cmds = []
-        for chunk_dir in self.in_dir.iterdir():
-            if not chunk_dir.is_dir() or not any(chunk_dir.iterdir()):
-                continue
-            (self.out_dir / chunk_dir.name).mkdir(exist_ok=True)
-            cmds.append(f"{script} {chunk_dir} {self.out_dir / chunk_dir.name}")
-        return cmds
 
     def organize_data(self):
         pass
