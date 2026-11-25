@@ -13,16 +13,10 @@ leaves. See [`USAGE.md`](USAGE.md) §3–4.
 
 The fastest way to reproduce the figures and tables from the paper.
 
-1. Download `predictions.csv` (~27 MB) from the public data archive
-   (host TBD; `<DOI_ANALYSIS>`, link will be added at publication time)
-   and place it under `data/`:
-
-   ```bash
-   wget <DATA_URL>/predictions.csv -O data/predictions.csv
-   ```
-
-   `data/predictions.csv` is the pre-collected raw prediction table; it is
-   not shipped in the repo (it is git-ignored).
+1. Place the paper’s pre-collected prediction table (about 27 MB) at
+   `data/predictions.csv`. The public archive link is pending. To try the
+   ranking workflow with the files in this repository, use the
+   [CPU example](examples/cpu-ranking/README.md).
 
 2. Install the package and run the analysis. `predictions.csv` is the raw
    collected table, so postprocess must run (it builds
@@ -86,7 +80,7 @@ scratch, then re-collect → analyze.
        --models    af3,boltz2,rf3 \
        --batch-size 58 \
        --redo-schedule
-   sbatch /scratch/$USER/copal_benchmark/sarray/copal.sbatch
+   bash /scratch/$USER/copal_benchmark/submit_sarray.sh
    ```
 
    The full benchmark is ~12k predictions × 3 models. Plan accordingly.

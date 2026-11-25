@@ -71,7 +71,7 @@ Outputs:
 run/
 ├── scheduled_ensemble.csv      # one row per (receptor, ligand) pair
 ├── inputs/{AF3,Boltz2,RF3}/    # per-model JSON / YAML
-├── sarray/copal.{cmds,sbatch}  # SLURM array script (run with `sbatch`)
+├── copal.{cmds,sbatch}  # commands and SLURM array script
 ├── submit_sarray.sh            # convenience launcher
 └── outs/                       # populated as predictions complete
 ```

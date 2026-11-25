@@ -20,9 +20,7 @@ OUT_DIR="${OUT_DIR:-$SCRIPT_DIR/out}"
 export COPAL_REPO_ROOT="$REPO_ROOT"
 
 # --- Phase 1: schedule + run inference -------------------------------------
-# --executor local runs the predictions inline. On a SLURM cluster, drop
-# `--executor local` and submit the emitted array instead:
-#     sbatch "$OUT_DIR/sarray/copal.sbatch"
+# Local execution waits for all prediction commands before organization.
 uv run copal predict \
     --receptors "$SCRIPT_DIR/receptors.csv" \
     --ligands   "$SCRIPT_DIR/ligands.csv" \
@@ -46,7 +44,6 @@ uv run python -m copal.analysis.pipeline \
     --output-root  "$OUT_DIR/workflow" \
     --labels-path  "$OUT_DIR/no_labels.csv" \
     --ligands-path "$SCRIPT_DIR/ligands.csv" \
-    --expected-ligand-count 3 \
     --skip-generate
 
 # --- Phase 4: label-free ranking workbooks ---------------------------------

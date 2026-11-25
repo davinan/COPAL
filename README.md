@@ -11,6 +11,8 @@ runs each receptor × ligand pair through a configurable subset of
 {AlphaFold 3, Boltz2, RosettaFold3} on a SLURM cluster, and ranks the
 ligands per receptor using an ensemble of confidence-derived scores.
 
+[Read the preprint](https://www.biorxiv.org/content/10.64898/2026.09.04.749498v1) · [Cite us](#cite-us)
+
 > **Try the RALPH-BLAST inference tool in your browser — no install:**
 > [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/davinan/COPAL/blob/main/applications/RALPH_blastp_inference.ipynb)
 > BLAST a LuxR sequence against the RALPH database (10,496 homologs + 153 RefAHL
@@ -35,6 +37,8 @@ ligands per receptor using an ensemble of confidence-derived scores.
                                   ▼
                           copal organize
                                   │
+                     collect scores and rankings
+                                  │
                        ┌──────────┴──────────┐
                        ▼                     ▼
               copal full-ranking      copal analyze
@@ -51,8 +55,18 @@ Install the package with [`uv`](https://docs.astral.sh/uv/):
 uv sync
 ```
 
-Run the toy example (2 receptors × 3 ligands) end-to-end —
-`predict` → `organize` → `full-ranking`:
+Try COPAL ranking on a CPU with illustrative model outputs. From the repository
+root, choose a new output directory and run:
+
+```bash
+uv run bash examples/cpu-ranking/run.sh ./copal-cpu-example
+```
+
+The example exercises organization, score collection, and ligand ranking.
+See the [CPU example](examples/cpu-ranking/README.md) for the expected outputs.
+
+To generate fresh predictions with installed model backends, run the toy example
+(two receptors and three ligands):
 
 ```bash
 cd examples/quickstart
@@ -89,13 +103,15 @@ config leaves with `key=value` syntax (no `--flags`):
 # 1. Build the hierarchical predictions store from raw outputs.
 uv run copal organize --pred-dir ./run/outs --dst-dir ./run/store
 
-# 2a. Label-free ranking (your own data, no ground truth):
-#     emits stylized per-model .xlsx workbooks + full_rankings.csv.
-uv run copal full-ranking set=inference
+# 2. Collect model scores and build the ranking tables.
+uv run python -m copal.analysis.pipeline \
+    --basepath ./run/store/all --workflow-dir ./run/workflow \
+    --ligands-path my_ligands.csv --labels-path ./run/no_labels.csv \
+    --skip-ablation --skip-generate
 
-# 2b. Benchmark analysis (curated ground-truth labels): top-K accuracy,
-#     Kendall τ, ablation, chemical-similarity, score-vs-rank tables.
-uv run copal analyze set=refAHL_all_conf_no_leakage
+# 3. Rank your ligands and write the CSV and Excel workbooks.
+uv run copal full-ranking set=inference \
+    paths.workflow_dir=./run/workflow paths.output_root=./run/results
 ```
 
 `copal analyze` requires a *set* whose labels CSV carries cognate-AHL ground
@@ -124,26 +140,15 @@ Full setup (containers, weights, env vars) is in
 
 ## Reproducing the paper
 
-Two reproduction paths in [`REPRODUCE.md`](REPRODUCE.md):
+The [reproduction instructions](REPRODUCE.md) cover benchmark analysis from
+the paper's pre-collected `predictions.csv` and fresh inference with the three
+model backends. The pre-collected table and raw model predictions require
+external data. Archive links are pending. The CPU example above includes its
+own illustrative inputs.
 
-1. **Analysis-only** (no GPUs needed) — download a ~27 MB pre-collected
-   ipTM CSV from a public data archive, run `copal analyze`, generate all
-   paper tables.
-2. **Full inference** — re-run AF3/Boltz2/RF3 on the benchmark, then
-   `copal analyze`.
-
-The exact canonical command sequence (similarity matrix → stylized
-workbooks → analysis artifacts) is in
-[`docs/reproduce_paper.md`](docs/reproduce_paper.md); per-artifact schemas
-are in [`docs/artifacts.md`](docs/artifacts.md).
-
-| Artifact | Hosted |
-| -------- | ------ |
-| `predictions.csv` | `<DOI_ANALYSIS>` |
-| Raw model predictions (CIF + JSON) | `<DOI_PREDICTIONS>` |
-| MSAs used at inference | `<DOI_MSAS>` |
-
-Data host and DOIs will be filled in at publication time (TBD).
+See the [paper workflow](docs/reproduce_paper.md) for the commands used to
+generate the analysis artifacts and [artifact schemas](docs/artifacts.md) for
+the output columns.
 
 ## Repository layout
 
@@ -153,7 +158,11 @@ copal/
 │   ├── pipeline.py        # `copal predict`: schedule + emit per-model inputs + SLURM script
 │   ├── runner/            # in-tree AF3/Boltz2/RF3 managers + shell templates
 │   ├── analysis/          # the analysis pipeline
-│   │   ├── pipeline.py    #   `copal analyze` builders (rankings, mpkt, ablation, …)
+│   │   ├── collection.py  #   model confidence files to per-sample records
+│   │   ├── ranking.py     #   per-model and ensemble rankings
+│   │   ├── reports.py     #   benchmark tables and ranking workbooks
+│   │   ├── workflow.py    #   analysis and full-ranking workflows
+│   │   ├── pipeline.py    #   legacy CLI and compatible Python imports
 │   │   ├── run.py         #   Hydra entrypoints for analyze / full-ranking / sim-matrix
 │   │   ├── chem_sim.py    #   MCS ligand-similarity methods + pairwise matrix builder
 │   │   └── sets.py        #   benchmark-set filtering (split/confidence/leakage/…)
@@ -177,20 +186,23 @@ The `copal` CLI has six subcommands: `predict` (schedule + run inference),
 ligand-similarity matrices), and `seqid-filter` (sequence-identity leakage
 filter). Run `copal --help` or see [`USAGE.md`](USAGE.md).
 
-## Citation
+## Cite us
 
-If you use COPAL or RALPH, please cite:
+If you use COPAL or RALPH, please cite our preprint.
 
-An DN, Schaefer AL, Chang S-M, Bai B, Mulligan CI, Oda Y, Greenberg EP, DiMaio F.
+Davi Nakajima An, Amy L. Schaefer, Szu-Min Chang, Bianxia Bai, Charlotte I. Mulligan, Yasuhiro Oda, E. Peter Greenberg, and Frank DiMaio.
 **COPAL: An ensemble of protein-ligand co-folding models enriches preferred ligand predictions for the LuxR-family of quorum sensing receptors.**
 bioRxiv (2026). [Read the preprint](https://www.biorxiv.org/content/10.64898/2026.09.04.749498v1).
 DOI: [10.64898/2026.09.04.749498](https://doi.org/10.64898/2026.09.04.749498).
+
+Davi Nakajima An and Amy L. Schaefer share first authorship.
 
 ```bibtex
 @article{an2026copal,
   title = {COPAL: An ensemble of protein-ligand co-folding models enriches preferred ligand predictions for the LuxR-family of quorum sensing receptors},
   author = {An, Davi Nakajima and Schaefer, Amy L. and Chang, Szu-Min and Bai, Bianxia and Mulligan, Charlotte I. and Oda, Yasuhiro and Greenberg, E. Peter and DiMaio, Frank},
   journal = {bioRxiv},
+  note = {Davi Nakajima An and Amy L. Schaefer share first authorship},
   year = {2026},
   doi = {10.64898/2026.09.04.749498},
   url = {https://www.biorxiv.org/content/10.64898/2026.09.04.749498v1}

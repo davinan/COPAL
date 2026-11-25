@@ -20,8 +20,8 @@ cd examples/quickstart
 
 1. **`copal predict`** — schedules the 6 predictions and runs them inline
    (`--executor local`). This phase needs AF3 / Boltz2 / RF3 installed; see
-   [`../../INSTALLATION.md`](../../INSTALLATION.md). On a SLURM cluster, drop
-   `--executor local` from `run.sh` and `sbatch out/sarray/copal.sbatch`.
+   [`../../INSTALLATION.md`](../../INSTALLATION.md). For SLURM, use the
+   [cluster instructions](../../USAGE.md#slurm-cluster-default) and wait for predictions before starting phase 2.
 2. **`copal organize`** — gathers the raw model outputs from `out/outs/`
    into the hierarchical store `out/store/`.
 3. **collect + postprocess** — builds `out/workflow/per_model_rankings.csv`
@@ -36,8 +36,8 @@ Output tree:
 ```
 out/
 ├── scheduled_ensemble.csv
-├── inputs/{af3,boltz2,rf3}/
-├── sarray/copal.{cmds,sbatch}
+├── inputs/{AF3,Boltz2,RF3}/
+├── copal.cmds
 ├── outs/                          # raw model outputs
 ├── store/                         # hierarchical store (copal organize)
 ├── workflow/                      # per_model_rankings.csv, ensemble_rankings.csv

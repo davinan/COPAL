@@ -80,7 +80,7 @@ under `paths.workflow_dir` (default `outputs_official_workflow/`) and
 run/                              # copal predict --out-dir
 ├── scheduled_ensemble.csv        # one row per (receptor, ligand)
 ├── inputs/{af3,boltz2,rf3}/      # per-model JSON / YAML
-├── sarray/copal.{cmds,sbatch}    # SLURM array script
+├── copal.{cmds,sbatch}    # SLURM array script
 └── outs/                         # raw model outputs
     ├── AF3/<chunk>/<name>/...
     ├── Boltz2/<chunk>/...
