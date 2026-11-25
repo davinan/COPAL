@@ -56,8 +56,11 @@ def collect_all_from_basepath(
         # Uppercase before splitting: AF3 lowercases its output dir names
         # (metha_001a_ahl03), so a case-sensitive split on "_AHL" would miss.
         dirname = c.parent.name.upper()
-        name = dirname.split("_AHL")[0].split("_HEHEAA")[0]
-        lig = dirname.split("_")[-1]
+        name, _, lig = dirname.rpartition("_")
+        if "_AHL" in dirname or "_HEHEAA" in dirname:
+            name = dirname.split("_AHL")[0].split("_HEHEAA")[0]
+        elif not name:
+            name = dirname
         name_to_confs.setdefault(name, {}).setdefault(lig, [])
 
         if c.name == "af3" and af3_basepath is not None:
@@ -77,7 +80,7 @@ def records_from_model_dir(
 ) -> list[dict[str, Any]]:
     """
     Build benchmark records from one model directory (confidences.csv or .score + optional metrics).
-    For AF3: if af3_iptm_source is "base", use CSV columns only; if "json", compute ipTM from JSON.
+    For AF3: if af3_iptm_source is "base", use CSV columns only; if "json", read chain-pair ipTM from the summary JSON.
     """
     model_name = model_dir.name.lower()
     luxr_ahl = f"{name}_{lig}"
@@ -92,17 +95,20 @@ def records_from_model_dir(
         return []
 
     if model_name == "rf3" and "chain_i_interface" in cdf.columns:
-        metrics_path = Path(str(score_files[0]).replace(".score", "_metrics.csv"))
+        if not score_files:
+            raise FileNotFoundError(
+                f"RF3 interface scores in {model_dir} require a .score file "
+                "to locate its companion _metrics.csv."
+            )
+        score = score_files[0]
+        metrics_path = score.with_name(f"{score.stem}_metrics.csv")
         metrics_df = pd.read_csv(metrics_path)
         batch_to_iptm = {
             k: metrics_df[f"iptm.iptm_protein_ligand_{k}"].values[0] for k in range(5)
         }
         cdf = cdf[(cdf.chain_i_interface == "A_1") & (cdf.chain_j_interface == "B_1")]
-    elif model_name == "af3":
-        if af3_iptm_source == "json":
-            batch_to_iptm = load_af3_iptm_from_json(model_dir)
-        else:
-            batch_to_iptm = {}
+    elif model_name == "af3" and af3_iptm_source == "json":
+        batch_to_iptm = load_af3_iptm_from_json(model_dir)
     else:
         batch_to_iptm = {}
 
