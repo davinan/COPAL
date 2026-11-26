@@ -94,24 +94,19 @@ scratch, then re-collect → analyze.
        --models    af3,boltz2,rf3
    ```
 
-5. **Collect** the organized outputs into `predictions.csv` and postprocess
-   them into `per_model_rankings.csv` + `ensemble_rankings.csv`. The
-   Hydra-driven `copal analyze` runs postprocess + analysis but **not**
-   raw-output collection — collection currently lives only in the legacy
-   (deprecated) entrypoint:
+5. **Collect** the organized outputs into `predictions.csv` and build
+   `per_model_rankings.csv` + `ensemble_rankings.csv`:
 
    ```bash
-   uv run python -m copal.analysis.pipeline \
+   uv run copal collect \
        --basepath     /scratch/$USER/copal_benchmark/store/all \
        --workflow-dir outputs_official_workflow \
-       --output-root  outputs_official_workflow/results \
-       --labels-path  data/paper_luxrs.csv \
-       --ligands-path data/curated_ligands_annotated.csv \
-       --skip-generate
+       --labels       data/paper_luxrs.csv \
+       --ligands      data/curated_ligands_annotated.csv
    ```
 
-   `--skip-generate` stops after postprocess; ipTM source defaults to
-   `json` (override with `--af3-iptm-source base` for the base-folder CSV).
+   AF3 ipTM source defaults to `json` (override with `--af3-iptm-source base`
+   for the base-folder CSV).
 
 6. Run the Hydra analysis (postprocess is now done, so it is skipped):
 

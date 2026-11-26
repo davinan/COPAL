@@ -6,7 +6,7 @@ predictions, batched into one chunk).
 ```
 receptors.csv  →  receptor_id, seq
 ligands.csv    →  ligand_id, smiles
-run.sh         →  predict → organize → collect+postprocess → full-ranking
+run.sh         →  predict → organize → collect → full-ranking
 ```
 
 ## Run it
@@ -24,10 +24,8 @@ cd examples/quickstart
    [cluster instructions](../../USAGE.md#slurm-cluster-default) and wait for predictions before starting phase 2.
 2. **`copal organize`** — gathers the raw model outputs from `out/outs/`
    into the hierarchical store `out/store/`.
-3. **collect + postprocess** — builds `out/workflow/per_model_rankings.csv`
-   and `ensemble_rankings.csv` from the organized outputs. (This step uses
-   the legacy `python -m copal.analysis.pipeline` entrypoint — the Hydra
-   `copal analyze` consumes those CSVs but does not build them.)
+3. **`copal collect`** — collects per-model confidence scores from `out/store/all/`
+   and builds `out/workflow/per_model_rankings.csv` and `ensemble_rankings.csv`.
 4. **`copal full-ranking set=inference`** — emits stylized per-model
    ranking workbooks.
 

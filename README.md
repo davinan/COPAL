@@ -37,7 +37,9 @@ ligands per receptor using an ensemble of confidence-derived scores.
                                   ▼
                           copal organize
                                   │
-                     collect scores and rankings
+                                  ▼
+                           copal collect
+                     (per-model + COPAL rankings)
                                   │
                        ┌──────────┴──────────┐
                        ▼                     ▼
@@ -103,13 +105,13 @@ config leaves with `key=value` syntax (no `--flags`):
 # 1. Build the hierarchical predictions store from raw outputs.
 uv run copal organize --pred-dir ./run/outs --dst-dir ./run/store
 
-# 2. Collect model scores and build the ranking tables.
-uv run python -m copal.analysis.pipeline \
-    --basepath ./run/store/all --workflow-dir ./run/workflow \
-    --ligands-path my_ligands.csv --labels-path ./run/no_labels.csv \
-    --skip-ablation --skip-generate
+# 2. Collect model scores and build the per-model and ensemble ranking tables.
+uv run copal collect \
+    --basepath ./run/store/all \
+    --workflow-dir ./run/workflow \
+    --ligands my_ligands.csv
 
-# 3. Rank your ligands and write the CSV and Excel workbooks.
+# 3. Emit the wide CSV and stylized Excel ranking workbooks.
 uv run copal full-ranking set=inference \
     paths.workflow_dir=./run/workflow paths.output_root=./run/results
 ```
@@ -159,10 +161,11 @@ copal/
 │   ├── runner/            # in-tree AF3/Boltz2/RF3 managers + shell templates
 │   ├── analysis/          # the analysis pipeline
 │   │   ├── collection.py  #   model confidence files to per-sample records
-│   │   ├── ranking.py     #   per-model and ensemble rankings
+│   │   ├── metrics.py     #   safe AST metric expressions & ranking config
+│   │   ├── ranking.py     #   per-model and rank-based COPAL ensemble rankings
 │   │   ├── reports.py     #   benchmark tables and ranking workbooks
-│   │   ├── workflow.py    #   analysis and full-ranking workflows
-│   │   ├── pipeline.py    #   legacy CLI and compatible Python imports
+│   │   ├── workflow.py    #   collect, benchmark, and full-ranking workflows
+│   │   ├── pipeline.py    #   legacy CLI shim and compatible Python imports
 │   │   ├── run.py         #   Hydra entrypoints for analyze / full-ranking / sim-matrix
 │   │   ├── chem_sim.py    #   MCS ligand-similarity methods + pairwise matrix builder
 │   │   └── sets.py        #   benchmark-set filtering (split/confidence/leakage/…)
@@ -180,11 +183,11 @@ copal/
 └── README.md (this file)
 ```
 
-The `copal` CLI has six subcommands: `predict` (schedule + run inference),
-`organize` (collect raw outputs), `analyze` (benchmark analysis),
-`full-ranking` (stylized ranking workbooks), `sim-matrix` (precompute
-ligand-similarity matrices), and `seqid-filter` (sequence-identity leakage
-filter). Run `copal --help` or see [`USAGE.md`](USAGE.md).
+The `copal` CLI has seven subcommands: `predict` (schedule + run inference),
+`organize` (stage raw outputs), `collect` (collect scores and compute rankings),
+`analyze` (benchmark analysis), `full-ranking` (stylized ranking workbooks),
+`sim-matrix` (precompute ligand-similarity matrices), and `seqid-filter`
+(sequence-identity leakage filter). Run `copal --help` or see [`USAGE.md`](USAGE.md).
 
 ## Cite us
 

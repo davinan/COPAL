@@ -3,7 +3,7 @@
 #
 #   Phase 1  copal predict       schedule + run the 6 predictions
 #   Phase 2  copal organize      gather raw outputs into a hierarchical store
-#   Phase 3  collect+postprocess build per_model_rankings.csv (legacy entrypoint)
+#   Phase 3  copal collect       build per_model_rankings.csv + ensemble_rankings.csv
 #   Phase 4  copal full-ranking  emit stylized label-free ranking workbooks
 #
 # Phase 1 needs AF3 / Boltz2 / RF3 installed (see ../../INSTALLATION.md).
@@ -33,18 +33,11 @@ uv run copal predict \
 # --- Phase 2: organize raw outputs -----------------------------------------
 uv run copal organize --pred-dir "$OUT_DIR/outs" --dst-dir "$OUT_DIR/store"
 
-# --- Phase 3: collect + postprocess ----------------------------------------
-# The Hydra `copal analyze` / `full-ranking` commands consume
-# per_model_rankings.csv; building it from raw outputs (collect + postprocess)
-# currently lives in the legacy entrypoint. With a non-existent --labels-path
-# it runs label-free and just emits the ranking CSVs.
-uv run python -m copal.analysis.pipeline \
+# --- Phase 3: collect scores + build ranking tables ------------------------
+uv run copal collect \
     --basepath     "$OUT_DIR/store/all" \
     --workflow-dir "$OUT_DIR/workflow" \
-    --output-root  "$OUT_DIR/workflow" \
-    --labels-path  "$OUT_DIR/no_labels.csv" \
-    --ligands-path "$SCRIPT_DIR/ligands.csv" \
-    --skip-generate
+    --ligands      "$SCRIPT_DIR/ligands.csv"
 
 # --- Phase 4: label-free ranking workbooks ---------------------------------
 uv run copal full-ranking \
