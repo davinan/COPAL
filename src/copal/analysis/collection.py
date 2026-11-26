@@ -10,6 +10,22 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from copal.organizer import split_pair_name
+from copal.prediction_path_managers import _extract_matrix_pair_metrics
+
+_PAIR_METRIC_PREFIXES = (
+    "iptm__",
+    "pae_interface__",
+    "min_pae_interface__",
+    "min_pae_interface_af3__",
+)
+_RF3_METRIC_RE = re.compile(r"^iptm\.iptm_protein_ligand_(\d+)$")
+
+
+def _strip_chain_copy_suffix(chain_label: object) -> str:
+    """Convert RF3 interface label `A_1` -> `A`."""
+    return str(chain_label).split("_")[0].strip().upper()
+
 
 def compute_af3_iptm(confidences_json_path: Path) -> float:
     """Compute interface pTM from an AF3 confidences JSON (PAE + token_chain_ids)."""
@@ -33,8 +49,18 @@ def compute_af3_iptm(confidences_json_path: Path) -> float:
 
 
 def load_af3_iptm_from_json(model_dir: Path) -> dict[int, float]:
-    """Load ipTM per batch from *_summary_confidences.json files in model_dir."""
-    batch_to_iptm: dict[int, float] = {}
+    """Load default A-B ipTM per batch from *_summary_confidences.json files in model_dir."""
+    batch_to_pairs = load_af3_pair_iptm_from_json(model_dir)
+    return {
+        batch_idx: pairs["iptm__A_B"]
+        for batch_idx, pairs in batch_to_pairs.items()
+        if "iptm__A_B" in pairs
+    }
+
+
+def load_af3_pair_iptm_from_json(model_dir: Path) -> dict[int, dict[str, float]]:
+    """Load full per-chain-pair ipTM dicts per batch from *_summary_confidences.json files."""
+    batch_to_pairs: dict[int, dict[str, float]] = {}
     for jf in sorted(model_dir.glob("*_summary_confidences.json")):
         match = re.search(r"_sample-(\d+)_summary_confidences\.json$", jf.name)
         if match is None:
@@ -42,8 +68,10 @@ def load_af3_iptm_from_json(model_dir: Path) -> dict[int, float]:
         batch_idx = int(match.group(1))
         with jf.open() as fh:
             data = json.load(fh)
-        batch_to_iptm[batch_idx] = float(data["chain_pair_iptm"][0][1])
-    return batch_to_iptm
+        pair_metrics = _extract_matrix_pair_metrics(data.get("chain_pair_iptm"), "iptm")
+        if pair_metrics:
+            batch_to_pairs[batch_idx] = pair_metrics
+    return batch_to_pairs
 
 
 def collect_all_from_basepath(
@@ -54,12 +82,10 @@ def collect_all_from_basepath(
     name_to_confs: dict[str, dict[str, list[Path]]] = {}
     for c in confs:
         # Uppercase before splitting: AF3 lowercases its output dir names
-        # (metha_001a_ahl03), so a case-sensitive split on "_AHL" would miss.
+        # (metha_001a_ahl03), so case-insensitive splitting is required.
         dirname = c.parent.name.upper()
-        name, _, lig = dirname.rpartition("_")
-        if "_AHL" in dirname or "_HEHEAA" in dirname:
-            name = dirname.split("_AHL")[0].split("_HEHEAA")[0]
-        elif not name:
+        name, lig = split_pair_name(dirname)
+        if not name:
             name = dirname
         name_to_confs.setdefault(name, {}).setdefault(lig, [])
 
@@ -70,6 +96,13 @@ def collect_all_from_basepath(
                 continue
         name_to_confs[name][lig].append(c)
     return name_to_confs
+
+
+def _copy_extra_metrics(row_dict: dict[str, Any], rec: dict[str, Any]) -> None:
+    """Copy affinity and per-chain-pair metric columns onto `rec`."""
+    for key, value in row_dict.items():
+        if "affinity" in key or key.startswith(_PAIR_METRIC_PREFIXES):
+            rec[key] = value
 
 
 def records_from_model_dir(
@@ -94,6 +127,10 @@ def records_from_model_dir(
     else:
         return []
 
+    rf3_pair_extras: dict[int, dict[str, float]] = {}
+    af3_pair_iptm: dict[int, dict[str, float]] = {}
+    batch_to_iptm: dict[int, float] = {}
+
     if model_name == "rf3" and "chain_i_interface" in cdf.columns:
         if not score_files:
             raise FileNotFoundError(
@@ -103,14 +140,35 @@ def records_from_model_dir(
         score = score_files[0]
         metrics_path = score.with_name(f"{score.stem}_metrics.csv")
         metrics_df = pd.read_csv(metrics_path)
-        batch_to_iptm = {
-            k: metrics_df[f"iptm.iptm_protein_ligand_{k}"].values[0] for k in range(5)
-        }
+        for col_name in metrics_df.columns:
+            m = _RF3_METRIC_RE.match(col_name)
+            if m is not None and not metrics_df.empty:
+                val = metrics_df[col_name].values[0]
+                if pd.notna(val):
+                    batch_to_iptm[int(m.group(1))] = float(val)
+
+        # Preserve per-chain-pair metrics across all interface rows per batch_idx
+        for _, row in cdf.iterrows():
+            b_idx = row.get("batch_idx")
+            if pd.isna(b_idx):
+                continue
+            b_int = int(b_idx)
+            ci = _strip_chain_copy_suffix(row["chain_i_interface"])
+            cj = _strip_chain_copy_suffix(row["chain_j_interface"])
+            extras = rf3_pair_extras.setdefault(b_int, {})
+            if "pae_interface" in row and pd.notna(row["pae_interface"]):
+                extras[f"pae_interface__{ci}_{cj}"] = float(row["pae_interface"])
+            if "min_pae_interface" in row and pd.notna(row["min_pae_interface"]):
+                extras[f"min_pae_interface__{ci}_{cj}"] = float(row["min_pae_interface"])
+            if "iptm" in row and pd.notna(row["iptm"]):
+                extras[f"iptm__{ci}_{cj}"] = float(row["iptm"])
+
         cdf = cdf[(cdf.chain_i_interface == "A_1") & (cdf.chain_j_interface == "B_1")]
     elif model_name == "af3" and af3_iptm_source == "json":
-        batch_to_iptm = load_af3_iptm_from_json(model_dir)
-    else:
-        batch_to_iptm = {}
+        af3_pair_iptm = load_af3_pair_iptm_from_json(model_dir)
+        batch_to_iptm = {
+            k: pairs["iptm__A_B"] for k, pairs in af3_pair_iptm.items() if "iptm__A_B" in pairs
+        }
 
     records: list[dict[str, Any]] = []
     for _, row in cdf.iterrows():
@@ -121,7 +179,8 @@ def records_from_model_dir(
         if model_name == "af3" and "min_pae_interface_af3" in row_dict:
             min_pae = row_dict["min_pae_interface_af3"]
         row_iptm = row_dict.get("iptm")
-        if row_dict.get("batch_idx") is not None:
+        batch_idx: int | None = None
+        if row_dict.get("batch_idx") is not None and pd.notna(row_dict.get("batch_idx")):
             batch_idx = int(row_dict["batch_idx"])
             if batch_idx in batch_to_iptm:
                 row_iptm = batch_to_iptm[batch_idx]
@@ -137,15 +196,24 @@ def records_from_model_dir(
             "seed": row_dict.get("seed"),
             "model": model_name,
         }
-        for key, value in row_dict.items():
-            if "affinity" in key:
-                rec[key] = value
+        _copy_extra_metrics(row_dict, rec)
+        if batch_idx is not None:
+            if batch_idx in rf3_pair_extras:
+                for key, value in rf3_pair_extras[batch_idx].items():
+                    rec.setdefault(key, value)
+                if batch_idx in batch_to_iptm:
+                    rec["iptm__A_B"] = batch_to_iptm[batch_idx]
+            if batch_idx in af3_pair_iptm:
+                rec.update(af3_pair_iptm[batch_idx])
         records.append(rec)
 
     if model_name == "boltz2" and "model" in cdf.columns:
         for _, row in cdf.iterrows():
             row_dict = row.to_dict()
-            if row_dict.get("model", "").lower() == "boltz2affinity" and "affinity_probability_binary" in row_dict:
+            if (
+                str(row_dict.get("model", "")).lower() == "boltz2affinity"
+                and "affinity_probability_binary" in row_dict
+            ):
                 affinity_rec: dict[str, Any] = {
                     "batch_idx": row_dict.get("batch_idx"),
                     "structure_path": None,
