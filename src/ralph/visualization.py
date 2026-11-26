@@ -352,7 +352,7 @@ def interactive_alignment_viewer(
 
             # Create alignment plot
             with alignment_output:
-                fig = plot_sequence_alignment(
+                plot_sequence_alignment(
                     query_seq=query_sequence,
                     target_seq=target_seq,
                     query_name="Query",

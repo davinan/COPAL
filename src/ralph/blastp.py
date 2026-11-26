@@ -1,9 +1,10 @@
 """BLASTP query functions for protein sequence search."""
 
-from pathlib import Path
+import subprocess
 import tempfile
 from io import StringIO
-import subprocess
+from pathlib import Path
+
 import pandas as pd
 
 
@@ -17,10 +18,9 @@ def write_query_fasta(seq: str, name: str = "query") -> Path:
     Returns:
         Path to the temporary FASTA file
     """
-    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".faa", delete=False)
-    tmp.write(f">{name}\n{seq}\n")
-    tmp.close()
-    return Path(tmp.name)
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".faa", delete=False) as tmp:
+        tmp.write(f">{name}\n{seq}\n")
+        return Path(tmp.name)
 
 
 def blastp_query(
