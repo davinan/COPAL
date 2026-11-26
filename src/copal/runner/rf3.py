@@ -5,8 +5,6 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
-
 from copal.runner.base import Manager
 
 
@@ -18,39 +16,10 @@ class RF3Manager(Manager):
     def __init__(self, run_name: str, out_dir: Path, in_dir: Path):
         super().__init__(run_name, "RF3", datetime.now().strftime("%Y-%m-%d"), out_dir, in_dir)
 
-    # -- post-prediction accessors -------------------------------------
-
     def check_done(self, name: str, chunk: str) -> bool:
-        return (self.out_dir / chunk / f"{name}.score").exists()
-
-    def get_structure(self, name: str, chunk: str) -> Path:
-        return self.out_dir / chunk / f"{name}_model_0.cif.gz"
-
-    def get_pae_interface(self, name, chain_i: str, chain_j: str):
-        chunk, name = name
-        df = pd.read_csv(self.out_dir / chunk / f"{name}.score")
-        recs = []
-        for _, row in df[
-            (df.chain_i_interface == f"{chain_i}_1") & (df.chain_j_interface == f"{chain_j}_1")
-        ].iterrows():
-            recs.append({
-                "name": name,
-                "model": self.MODEL_ID,
-                "batch_idx": row["batch_idx"],
-                "min_pae_interface": row["min_pae_interface"],
-                "pae_interface": row["pae_interface"],
-                "pred_file": self.out_dir / chunk / f"{name}_model_{row['batch_idx']}.cif.gz",
-            })
-        return recs
-
-    def get_completed_names(self):
-        return list({
-            (x.parent.name, x.name.split(".score")[0])
-            for x in self.out_dir.glob("*/*.score")
-        })
-
-    def organize_data(self):
-        pass
+        return (self.out_dir / chunk / f"{name}.score").exists() or any(
+            (self.out_dir / chunk / name).glob("seed-*_sample-*/*_model.cif")
+        )
 
     # -- input construction --------------------------------------------
 
@@ -78,10 +47,8 @@ class RF3Manager(Manager):
     # -- IO --------------------------------------------------------------
 
     def save_inputs(self, inputs):
-        for chunk_id, (complex_name, payload) in inputs:
-            (self.in_dir / str(chunk_id)).mkdir(exist_ok=True)
-            with open(self.in_dir / str(chunk_id) / f"{complex_name}.json", "w") as fh:
-                json.dump(payload, fh)
+        for pair in inputs:
+            self.save_single_input(pair)
 
     def save_single_input(self, pair):
         chunk_id, (complex_name, payload) = pair

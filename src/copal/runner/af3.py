@@ -5,8 +5,6 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
-
 from copal.runner.base import Manager
 
 
@@ -31,49 +29,8 @@ class AF3Manager(Manager):
     def __init__(self, run_name: str, out_dir: Path, in_dir: Path):
         super().__init__(run_name, "AF3", datetime.now().strftime("%Y-%m-%d"), out_dir, in_dir)
 
-    # -- post-prediction accessors -------------------------------------
-
-    def get_structure(self, name: str, chunk: str) -> Path:
-        return self.out_dir / chunk / name.lower() / f"{name.lower()}_model.cif"
-
     def check_done(self, name: str, chunk: str) -> bool:
         return (self.out_dir / chunk / name.lower() / f"{name.lower()}_model.cif").exists()
-
-    def get_pae_interface(self, name, chain_i: str, chain_j: str):
-        chunk, name = name
-        recs = []
-        for sample_dir in (self.out_dir / chunk / name.lower()).iterdir():
-            if not sample_dir.is_dir():
-                continue
-            batch_idx = int(sample_dir.name.split("-")[-1])
-            conf_path = sample_dir / f"{name.lower()}_{sample_dir.name}_confidences.json"
-            with open(conf_path) as fh:
-                af3_conf = json.load(fh)
-            pae = np.array(af3_conf["pae"])
-            chain_id = np.array(af3_conf["token_chain_ids"])
-            is_chain_of_interest = (chain_id == chain_i) | (chain_id == chain_j)
-            is_interface_of_interest = is_chain_of_interest[:, None] | is_chain_of_interest[None, :]
-            is_interface = chain_id[:, None] != chain_id[None, :]
-            mask = is_interface & is_interface_of_interest
-            recs.append({
-                "name": name,
-                "model": self.MODEL_ID,
-                "batch_idx": batch_idx,
-                "min_pae_interface": pae[mask].min(),
-                "pae_interface": pae[mask].mean(),
-                "pred_file": sample_dir / f"{name.lower()}_{sample_dir.name}_model.cif",
-            })
-        return recs
-
-    def get_completed_names(self):
-        return list({
-            (x.parent.parent.name, x.name.split("_")[0])
-            for x in self.out_dir.glob("*/*/*.cif")
-            if (x.parent / f"{x.parent.name}_confidences.json").exists()
-        })
-
-    def organize_data(self):
-        pass
 
     # -- input construction --------------------------------------------
 
@@ -120,10 +77,8 @@ class AF3Manager(Manager):
     # -- IO --------------------------------------------------------------
 
     def save_inputs(self, inputs):
-        for chunk_id, (complex_name, payload) in inputs:
-            (self.in_dir / str(chunk_id)).mkdir(exist_ok=True)
-            with open(self.in_dir / str(chunk_id) / f"{complex_name}.json", "w") as fh:
-                json.dump(payload, fh)
+        for pair in inputs:
+            self.save_single_input(pair)
 
     def save_single_input(self, pair):
         chunk_id, (complex_name, payload) = pair

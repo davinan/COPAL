@@ -23,6 +23,7 @@ def make_sbatch_file(
     One shell command per line in the .cmds file; the .sbatch uses
     ``SLURM_ARRAY_TASK_ID`` to dispatch a single line per array task.
     """
+    cmds = list(cmds)
     cmds_dir = Path(cmds_dir)
     cmds_dir.mkdir(parents=True, exist_ok=True)
     log_dir = cmds_dir / "logs"
@@ -50,16 +51,20 @@ def make_sbatch_file(
     sbatch.append(f'CMD=$(sed -n "${{SLURM_ARRAY_TASK_ID}}p" {cmds_path}) || exit 1')
     sbatch.append('bash -c "$CMD"')
 
-    # Trailing newline: the submit helper counts array tasks with `wc -l`,
-    # which counts newlines — without it the last command is dropped.
-    cmds_file.write_text("\n".join(cmds) + "\n")
-    sarray_file.write_text("\n".join(sbatch))
+    # Trailing newline only when commands exist: `wc -l` counts newlines, so an
+    # empty command list must produce 0 bytes (0 lines) rather than 1 blank line.
+    cmds_file.write_text("\n".join(cmds) + "\n" if cmds else "")
+    sarray_file.write_text("\n".join(sbatch) + "\n")
 
     submit_helper = cmds_dir / "submit_sarray.sh"
     submit_cmd = f'sbatch -a "1-$(wc -l < {cmds_path})%{max_parallel}" {quote(str(sarray_file))}'
     submit_helper.write_text(submit_cmd + "\n")
 
     print("*" * 100)
+    if not cmds:
+        print(f"No commands to submit; wrote empty {cmds_file}")
+        print("*" * 100)
+        return
     print(f"submittable file written to {sarray_file}")
     if submit_for_me:
         print(f"Submitting with:\n{submit_cmd}")

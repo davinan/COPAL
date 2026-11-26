@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -27,17 +28,12 @@ def write_cmds_file(cmds: list[str], cmds_dir: Path, job_name: str = "copal") ->
 def _run_one(idx: int, cmd: str, log_dir: Path | None) -> int:
     tag = f"task-{idx + 1:03d}"
     print(f"[{tag}] $ {cmd}", flush=True)
-    stdout = stderr = None
-    if log_dir is not None:
-        stdout = open(log_dir / f"{tag}.out", "w")
-        stderr = open(log_dir / f"{tag}.err", "w")
-    try:
+    with ExitStack() as stack:
+        stdout = stderr = None
+        if log_dir is not None:
+            stdout = stack.enter_context((log_dir / f"{tag}.out").open("w"))
+            stderr = stack.enter_context((log_dir / f"{tag}.err").open("w"))
         rc = subprocess.call(cmd, shell=True, stdout=stdout, stderr=stderr)
-    finally:
-        if stdout is not None:
-            stdout.close()
-        if stderr is not None:
-            stderr.close()
     status = "OK" if rc == 0 else f"FAIL (rc={rc})"
     print(f"[{tag}] {status}", flush=True)
     return rc

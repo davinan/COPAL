@@ -12,7 +12,6 @@ Inputs come from up to four CSVs (protein / ligand / RNA / DNA); only
 from __future__ import annotations
 
 import os
-import pickle
 import shlex
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
@@ -55,18 +54,6 @@ class Manager(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def organize_data(self): ...
-
-    @abstractmethod
-    def get_pae_interface(self, name: str, chain_i: str, chain_j: str): ...
-
-    @abstractmethod
-    def get_completed_names(self): ...
-
-    @abstractmethod
-    def get_structure(self, name: str): ...
-
-    @abstractmethod
     def make_protein_input(self, ids, prot_info: dict): ...
 
     @abstractmethod
@@ -101,7 +88,7 @@ class Manager(ABC):
         """Build one wrapper command per nonempty input chunk."""
         script = resolve_script_path(self.SCRIPT_ENV_VAR, self.SCRIPT_DEFAULT)
         commands = []
-        for chunk_dir in self.in_dir.iterdir():
+        for chunk_dir in sorted(self.in_dir.iterdir()):
             if not chunk_dir.is_dir() or not any(chunk_dir.iterdir()):
                 continue
             output = self.out_dir / chunk_dir.name
@@ -133,12 +120,12 @@ class Manager(ABC):
         ligand_name_col: str = "lig_name",
     ) -> dict:
         prot_df = (
-            load_receptors_csv(protein_csv)     # alias-aware: refahl_id/LuxR_name -> receptor_id, sequence -> seq
+            load_receptors_csv(protein_csv)
             if protein_csv
             else pd.DataFrame(columns=[protein_name_col, "sequence", "msa_path"])
         )
         lig_df = (
-            load_ligands_csv(ligand_csv)        # alias-aware: AHLid/smi -> ligand_id/smiles
+            load_ligands_csv(ligand_csv)
             if ligand_csv
             else pd.DataFrame(columns=[ligand_name_col, "smiles"])
         )
@@ -244,9 +231,6 @@ class Manager(ABC):
         skip_existing_structures: bool = False,
         use_tqdm: bool = False,
     ) -> None:
-        with open(self.out_dir / "chunked_components.pkl", "wb") as fh:
-            pickle.dump(chunked_components, fh)
-
         info = self.load_csvs(
             protein_csv, protein_name_col,
             rna_csv, rna_name_col,
