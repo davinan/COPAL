@@ -1,6 +1,7 @@
 """Build benchmark tables and ranked Excel workbooks."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,11 @@ from scipy.stats import kendalltau, pearsonr, spearmanr
 
 from copal.analysis.chem_sim import mcs_similarity_smiles
 from copal.analysis.normalization import SMILES_COL, normalize_token
-from copal.analysis.ranking import MODEL_NAME_MAP, RANKING_MODELS_ORDER
+from copal.analysis.ranking import (
+    MODEL_NAME_MAP,
+    RANKING_MODELS_ORDER,
+    display_name_for_model,
+)
 
 
 def get_openpyxl() -> tuple[Any, Any]:
@@ -52,7 +57,7 @@ def build_true_rank_lookup(
     single_true = rankings_df.merge(
         valid[["LuxR_name", "luxr_ahl"]], on="luxr_ahl", how="inner"
     )[["LuxR_name", "model", "rank"]].copy()
-    single_true["model_name"] = single_true["model"].map(MODEL_NAME_MAP)
+    single_true["model_name"] = single_true["model"].map(display_name_for_model)
     single_true = single_true[single_true["model_name"].notna()][
         ["LuxR_name", "model_name", "rank"]
     ]
@@ -73,7 +78,13 @@ def build_ranking_performance(
 ) -> pd.DataFrame:
     """One row per LuxR_name with columns AF3, Boltz2, ... Ensemble = true rank of true AHL."""
     out = subset_labels[["LuxR_name"]].drop_duplicates().copy()
-    for model_name in RANKING_MODELS_ORDER:
+    extra_models = [
+        m
+        for m in sorted(true_rank_lookup["model_name"].dropna().unique())
+        if m not in RANKING_MODELS_ORDER
+    ]
+    model_order = [*RANKING_MODELS_ORDER[:-1], *extra_models, "Ensemble"]
+    for model_name in model_order:
         model_part = true_rank_lookup[
             true_rank_lookup["model_name"] == model_name
         ][["LuxR_name", "true_rank"]].copy()
@@ -188,12 +199,16 @@ def build_mpkt(
         .reset_index()
         .copy()
     )
-    model_rank_cols = [m for m in MODEL_NAME_MAP if m in rank_pivot.columns]
+    canonical_cols = [m for m in MODEL_NAME_MAP if m in rank_pivot.columns]
+    extra_cols = [
+        c for c in rank_pivot.columns if c not in {"luxr", "ahl", *MODEL_NAME_MAP}
+    ]
+    model_rank_cols = canonical_cols + extra_cols
     recs = []
     for luxr, group in rank_pivot.groupby("luxr"):
         mpkt = compute_avg_agreement_all(group, model_rank_cols)
         recs.append({"LuxR_name": luxr, "mpKT": mpkt})
-    mpkt_df = pd.DataFrame(recs)
+    mpkt_df = pd.DataFrame(recs, columns=["LuxR_name", "mpKT"])
     mpkt_df = subset_labels[["LuxR_name"]].drop_duplicates().merge(
         mpkt_df, on="LuxR_name", how="left"
     )
@@ -214,7 +229,7 @@ def build_full_rankings(
     ligand_order = ligands_df["AHLid"].dropna().astype(str).tolist()
 
     single = rankings_df[["luxr", "model", "ahl", "rank"]].copy()
-    single["model_name"] = single["model"].map(MODEL_NAME_MAP)
+    single["model_name"] = single["model"].map(display_name_for_model)
     single = single[single["model_name"].notna()][
         ["luxr", "model_name", "ahl", "rank"]
     ]
@@ -239,12 +254,14 @@ def build_full_rankings(
         left_on="true_ahl_id",
         right_on="AHLid",
         how="left",
-    ).rename(
-        columns={
-            "abbreviation": "true_ahl_abbrev",
-            "subcategory": "true_ahl_subcategory",
-        }
     )
+    # Coalesce ligand-table abbreviation with label-table true_ahl_abbrev so
+    # full_rankings.csv has a single unambiguous `true_ahl_abbrev` column.
+    if "true_ahl_abbrev" in meta.columns:
+        meta["true_ahl_abbrev"] = meta["abbreviation"].combine_first(meta["true_ahl_abbrev"])
+    else:
+        meta["true_ahl_abbrev"] = meta["abbreviation"]
+    meta = meta.rename(columns={"subcategory": "true_ahl_subcategory"})
     meta = meta[
         [
             "LuxR_name",
@@ -264,7 +281,7 @@ def build_full_rankings(
     model_order_map = {name: i for i, name in enumerate(RANKING_MODELS_ORDER)}
     out["__model_order"] = out["model_name"].map(model_order_map).fillna(999)
     out = out.sort_values(
-        ["LuxR_name", "split", "confidence", "__model_order"]
+        ["LuxR_name", "split", "confidence", "__model_order", "model_name"]
     ).drop(columns="__model_order")
 
     ordered_cols = [
@@ -279,6 +296,18 @@ def build_full_rankings(
     return out[ordered_cols].reset_index(drop=True)
 
 
+def _resolve_score_col(model_df: pd.DataFrame, model_key: str) -> str:
+    """Choose the numeric score column for a per-model DataFrame."""
+    if "score" in model_df.columns and model_df["score"].notna().any():
+        return "score"
+    legacy = "iptm" if model_key != "boltz2affinity" else "affinity_probability_binary"
+    if legacy in model_df.columns:
+        return legacy
+    raise KeyError(
+        f"Could not find 'score' or {legacy!r} column for model {model_key!r}."
+    )
+
+
 def build_ranked_excel(
     model_key: str | None,
     rankings_df: pd.DataFrame,
@@ -290,14 +319,15 @@ def build_ranked_excel(
 ) -> None:
     """
     Write a per-model ranked Excel file with 3 rows per LuxR:
-      Row 1: rank_K = AHLid at rank K
-      Row 2: rank_K = abbreviation of AHLid at rank K
-      Row 3: rank_K = score of AHLid at rank K
-    Cells in the rank_K column matching the true AHL are highlighted yellow.
+      Row 1: rank_K = AHLid at position K (sorted by tie-aware rank, then AHLid)
+      Row 2: rank_K = abbreviation of AHLid at position K
+      Row 3: rank_K = score of AHLid at position K
+    Cells in the column matching the true AHL are highlighted yellow.
+    `true_ahl_id_ranking` records the tie-aware rank (matching per_model_rankings /
+    ensemble_rankings), while `n_ranks` adapts dynamically to the ligand pool size.
 
     model_key: lowercase model name ("af3", "boltz2", etc.) or None for Ensemble.
     """
-    import math
     openpyxl, PatternFill = get_openpyxl()
     yellow_fill = PatternFill(start_color="FFFF00", end_color="FFFF00", fill_type="solid")
     mpkt_orange_fill = PatternFill(start_color="FFA500", end_color="FFA500", fill_type="solid")
@@ -305,28 +335,22 @@ def build_ranked_excel(
 
     ahl_to_abbrev = dict(zip(ligands_df["AHLid"], ligands_df["abbreviation"], strict=True))
 
-    # Build per-LuxR sorted AHL list: [(ahl_id, score), ...]
     if model_key is None:
-        # Ensemble
         score_col = "ensemble_score"
         rank_col = "ensemble_rank"
         model_df = ensemble_df.copy()
         model_df["luxr"] = model_df["luxr"].apply(normalize_token)
         model_df["ahl"] = model_df["ahl"].apply(normalize_token)
     else:
-        score_col = "iptm" if model_key != "boltz2affinity" else "affinity_probability_binary"
         rank_col = "rank"
         model_df = rankings_df[rankings_df["model"] == model_key].copy()
+        score_col = _resolve_score_col(model_df, model_key)
 
-    # mpKT lookup: LuxR_name -> mpKT
     mpkt_lookup = dict(zip(mpkt_df["LuxR_name"], mpkt_df["mpKT"], strict=True))
 
-    # Labels: one row per LuxR (already de-duped upstream but ensure here)
     labels_meta = labels_df[
         ["LuxR_name", "split", "confidence", "true_ahl_id", "true_ahl_abbrev"]
     ].drop_duplicates(subset=["LuxR_name"]).copy()
-
-    # Merge true_ahl_subcategory from ligands
     labels_meta = labels_meta.merge(
         ligands_df[["AHLid", "subcategory"]],
         left_on="true_ahl_id",
@@ -335,7 +359,9 @@ def build_ranked_excel(
     ).rename(columns={"subcategory": "true_ahl_subcategory"})
     labels_meta = labels_meta.sort_values("LuxR_name").reset_index(drop=True)
 
-    n_ranks = 58
+    max_per_luxr = int(model_df.groupby("luxr")["ahl"].nunique().max()) if not model_df.empty else 0
+    n_ranks = max(len(ligands_df), max_per_luxr)
+
     meta_cols = [
         "LuxR_name", "split", "confidence", "true_ahl_id",
         "true_ahl_abbrev", "true_ahl_subcategory", "mpKT",
@@ -351,26 +377,31 @@ def build_ranked_excel(
     for _, lrow in labels_meta.iterrows():
         luxr = lrow["LuxR_name"]
         true_ahl = lrow["true_ahl_id"]
+        if pd.isna(true_ahl):
+            true_ahl = None
         mpkt_val = mpkt_lookup.get(luxr, float("nan"))
-        # Get sorted AHLs for this LuxR
-        ldf = model_df[model_df["luxr"] == luxr].sort_values(rank_col)
-        sorted_ahls = ldf["ahl"].tolist()
-        sorted_scores = ldf[score_col].tolist()
+        # Deterministic tie ordering: sort by rank, then AHLid.
+        ldf = model_df[model_df["luxr"] == luxr].sort_values([rank_col, "ahl"])
+        sorted_ahls = ldf["ahl"].tolist()[:n_ranks]
+        sorted_scores = ldf[score_col].tolist()[:n_ranks]
+        sorted_ranks = ldf[rank_col].tolist()[:n_ranks]
 
-        # Pad or trim to n_ranks
-        sorted_ahls = sorted_ahls[:n_ranks]
-        sorted_scores = sorted_scores[:n_ranks]
         while len(sorted_ahls) < n_ranks:
             sorted_ahls.append(None)
             sorted_scores.append(None)
+            sorted_ranks.append(None)
 
-        # Find which rank position contains the true AHL (1-indexed)
-        true_rank_pos = None
+        true_col_pos: int | None = None
+        true_rank_val: float | int | None = None
         if true_ahl is not None:
             try:
-                true_rank_pos = sorted_ahls.index(true_ahl) + 1  # 1-indexed
+                idx = sorted_ahls.index(true_ahl)
+                true_col_pos = idx + 1  # 1-indexed column offset
+                raw_rank = sorted_ranks[idx]
+                if raw_rank is not None and not (isinstance(raw_rank, float) and math.isnan(raw_rank)):
+                    true_rank_val = int(raw_rank) if float(raw_rank).is_integer() else float(raw_rank)
             except ValueError:
-                true_rank_pos = None
+                true_col_pos = None
 
         meta_vals = [
             luxr,
@@ -380,36 +411,30 @@ def build_ranked_excel(
             lrow["true_ahl_abbrev"],
             lrow.get("true_ahl_subcategory", None),
             mpkt_val,
-            true_rank_pos,
+            true_rank_val,
         ]
 
-        # Row 1: AHLids
         row1 = meta_vals + sorted_ahls
-        # Row 2: abbreviations
         row2 = meta_vals + [
             ahl_to_abbrev.get(a, "") if a is not None else None for a in sorted_ahls
         ]
-        # Row 3: scores
         row3 = meta_vals + sorted_scores
 
         for row_vals in [row1, row2, row3]:
             ws.append(row_vals)
 
         current_row = ws.max_row
-        # Color mpKT cells for all 3 rows: orange if < 0.3, green if >= 0.3
         mpkt_col_idx = meta_cols.index("mpKT") + 1
         if mpkt_val is not None and not (isinstance(mpkt_val, float) and math.isnan(mpkt_val)):
             fill = mpkt_orange_fill if mpkt_val < 0.3 else mpkt_green_fill
             for r in [current_row - 2, current_row - 1, current_row]:
                 ws.cell(row=r, column=mpkt_col_idx).fill = fill
 
-        if true_rank_pos is not None:
-            # Column index in sheet: len(meta_cols) + true_rank_pos (1-indexed)
-            col_idx = len(meta_cols) + true_rank_pos
+        if true_col_pos is not None:
+            col_idx = len(meta_cols) + true_col_pos
             for r in [current_row - 2, current_row - 1, current_row]:
                 ws.cell(row=r, column=col_idx).fill = yellow_fill
 
-        # Empty separator row between LuxRs
         ws.append([])
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -438,7 +463,7 @@ def build_mpkt_correlation_test(mpkt_df: pd.DataFrame, out_path: Path) -> None:
 
 
 def build_mpkt_quartile_top6_success(mpkt_df: pd.DataFrame) -> pd.DataFrame:
-    """Per mpKT quartile: n, top3/top5/top6 success rates."""
+    """Per mpKT quartile: n, top1/top3/top5/top6 success rates."""
     cols = [
         "mpkt_quartile", "quartile_min", "quartile_max", "quartile_center", "n",
         "top1_success_rate", "top3_success_rate", "top5_success_rate", "top6_success_rate",
@@ -494,25 +519,23 @@ def build_score_vs_true_rank(
     rankings_df: pd.DataFrame,
     model_name: str,
 ) -> pd.DataFrame:
-    """Per-LuxR (mean model score over the top-6 AHLs, rank of true AHL) for one model.
-
-    X column is the average of the model's confidence over its top-6 ranked AHL
-    predictions for the LuxR — a label-free "peak confidence" signal,
-    computable at inference. Column name is ``mean_top6_iptm`` for
-    AF3/Boltz2/RF3 and ``mean_top6_affinity_probability_binary`` for
-    Boltz2Affinity. Y column ``True AHL Ranking`` is the position of the
-    cognate AHL in this model's ranking (NaN when no ``true_ahl_id``).
-    """
-    score_col = SCORE_COL_BY_MODEL[model_name]
-    mean_col = f"mean_top6_{score_col}"
+    """Per-LuxR (mean model score over the top-6 AHLs, rank of true AHL) for one model."""
     inv = {v: k for k, v in MODEL_NAME_MAP.items()}
-    model_key = inv[model_name]
-
+    model_key = inv.get(model_name, model_name.lower())
     model_rows = rankings_df[rankings_df["model"] == model_key]
+
+    default_label = SCORE_COL_BY_MODEL.get(model_name, "score")
+    if default_label in model_rows.columns and model_rows[default_label].notna().any():
+        source_col = default_label
+    elif "score" in model_rows.columns:
+        source_col = "score"
+    else:
+        source_col = default_label
+    mean_col = f"mean_top6_{default_label}"
 
     means = (
         model_rows[model_rows["rank"] <= 6]
-        .groupby("luxr")[score_col]
+        .groupby("luxr")[source_col]
         .mean()
         .rename(mean_col)
         .reset_index()
@@ -547,7 +570,7 @@ def build_score_vs_rank_correlation(
     """Per-model Spearman / Pearson / Kendall between mean-top6 score and True AHL Ranking."""
     recs = []
     for model_name, df in tables.items():
-        mean_col = f"mean_top6_{SCORE_COL_BY_MODEL[model_name]}"
+        mean_col = f"mean_top6_{SCORE_COL_BY_MODEL.get(model_name, 'score')}"
         sub = df.dropna(subset=[mean_col, "True AHL Ranking"])
         n = len(sub)
         rec = {
@@ -572,20 +595,12 @@ def build_score_vs_rank_correlation(
 
 
 def build_ablation_summary(ablation_table: pd.DataFrame) -> pd.DataFrame:
-    """Summarize ablation by num_models: mean/std of top-5 and top-6 success rate, N."""
+    """Summarize ablation by num_models: mean/std/min/max of top-1/3/5/6 success rate, N."""
     df = ablation_table.copy()
     if df.empty:
-        # No labeled receptors had their cognate in the scheduled ligand set;
-        # `build_ablation_table` emitted an empty table. Carry the emptiness
-        # forward so downstream writers don't hit KeyError on the missing
-        # columns.
         return pd.DataFrame()
-    df["num_models"] = (
-        df["af3 included"].astype(int)
-        + df["boltz2 included"].astype(int)
-        + df["boltz2 affinity included"].astype(int)
-        + df["rf3 included"].astype(int)
-    )
+    included_cols = [c for c in df.columns if c.endswith(" included")]
+    df["num_models"] = df[included_cols].astype(int).sum(axis=1)
     recs = []
     for num_models, mdf in df.groupby("num_models"):
         recs.append(

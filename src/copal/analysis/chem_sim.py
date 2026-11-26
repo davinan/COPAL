@@ -47,32 +47,10 @@ def mcs_similarity_smiles(
     smiles_a: str, smiles_b: str, timeout: int = 10
 ) -> float:
     """Compute MCS-based similarity between two SMILES (common atoms / (|A| + |B| - common))."""
-    Chem, rdFMCS = get_rdkit()
+    Chem, _ = get_rdkit()
     mol_a = Chem.MolFromSmiles(smiles_a) if isinstance(smiles_a, str) else None
     mol_b = Chem.MolFromSmiles(smiles_b) if isinstance(smiles_b, str) else None
-    if mol_a is None or mol_b is None:
-        return float("nan")
-    if Chem.MolToSmiles(mol_a, isomericSmiles=True) == Chem.MolToSmiles(
-        mol_b, isomericSmiles=True
-    ):
-        return 1.0
-    mcs = rdFMCS.FindMCS(
-        [mol_a, mol_b],
-        timeout=timeout,
-        ringMatchesRingOnly=True,
-        completeRingsOnly=False,
-        atomCompare=rdFMCS.AtomCompare.CompareElements,
-        bondCompare=rdFMCS.BondCompare.CompareOrder,
-    )
-    if mcs is None or mcs.numAtoms == 0:
-        return 0.0
-    common = float(mcs.numAtoms)
-    a = float(mol_a.GetNumHeavyAtoms())
-    b = float(mol_b.GetNumHeavyAtoms())
-    denom = a + b - common
-    if denom <= 0:
-        return float("nan")
-    return float(common / denom)
+    return mcs_similarity(mol_a, mol_b, bond_mode="order", timeout=timeout)
 
 
 def _same_canonical(mol_a, mol_b) -> bool:

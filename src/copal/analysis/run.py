@@ -10,6 +10,7 @@ import hydra
 from hydra import compose, initialize_config_module
 from omegaconf import DictConfig, OmegaConf
 
+from copal.analysis.metrics import RankingConfig, ranking_config_from_dict
 from copal.analysis.ranking import run_postprocess
 from copal.analysis.sets import from_omega, load_set
 from copal.analysis.workflow import run_analysis_for_set, run_full_ranking_for_set
@@ -36,6 +37,20 @@ def _resolve_set(cfg: DictConfig):
     )
 
 
+def _resolve_ranking_config(cfg: DictConfig) -> RankingConfig:
+    raw_ranking = cfg.analysis.get("ranking")
+    raw_dict = (
+        OmegaConf.to_container(raw_ranking, resolve=True)
+        if raw_ranking is not None
+        else None
+    )
+    return ranking_config_from_dict(
+        raw_dict,
+        default_aggregation=str(cfg.analysis.aggregation),
+        default_rrf_k=int(cfg.analysis.rrf_k),
+    )
+
+
 def _execute(cfg: DictConfig) -> None:
     """Build the set and run the single-set analysis."""
     log.info("Resolved config:\n%s", OmegaConf.to_yaml(cfg, resolve=True))
@@ -45,6 +60,8 @@ def _execute(cfg: DictConfig) -> None:
         "Loaded set %r: n_luxrs=%d n_rows=%d",
         bset.name, bset.n_luxrs(), len(bset.labels),
     )
+
+    ranking_cfg = _resolve_ranking_config(cfg)
 
     skip_postprocess = bool(cfg.analysis.skip.get("postprocess", True))
     if not skip_postprocess:
@@ -56,13 +73,21 @@ def _execute(cfg: DictConfig) -> None:
                 "analysis.skip.postprocess=false requires paths.input_csv to "
                 "point at a pre-collected predictions CSV."
             )
+        labels_path_raw = cfg.set.get("labels_path")
+        expected_raw = cfg.analysis.get("expected_ligand_count")
+        if expected_raw is not None:
+            expected_count = int(expected_raw)
+        elif not bset.ligands.empty:
+            expected_count = len(bset.ligands)
+        else:
+            expected_count = 58
         run_postprocess(
             Path(input_csv_value),
             workflow_dir,
-            Path(cfg.set.labels_path),
+            Path(labels_path_raw) if labels_path_raw else None,
             skip_ablation=False,
-            aggregation=str(cfg.analysis.aggregation),
-            rrf_k=int(cfg.analysis.rrf_k),
+            expected_ligand_count=expected_count,
+            ranking_config=ranking_cfg,
         )
 
     chem_sim_path = cfg.analysis.get("chem_sim_matrix")
@@ -70,11 +95,13 @@ def _execute(cfg: DictConfig) -> None:
         bset=bset,
         workflow_dir=Path(cfg.paths.workflow_dir),
         output_root=Path(cfg.paths.output_root),
-        aggregation=str(cfg.analysis.aggregation),
-        rrf_k=int(cfg.analysis.rrf_k),
+        aggregation=ranking_cfg.ensemble.aggregation,
+        rrf_k=ranking_cfg.ensemble.rrf_k,
         per_model_split=tuple(cfg.analysis.per_model_split),
         skip_ablation=bool(cfg.analysis.skip.get("ablation", False)),
         chem_sim_matrix_path=Path(chem_sim_path) if chem_sim_path else None,
+        include_models=ranking_cfg.ensemble.include,
+        weights=ranking_cfg.ensemble.weights,
     )
 
 
@@ -106,13 +133,17 @@ def _execute_full_ranking(cfg: DictConfig) -> None:
         bset.name, bset.n_luxrs(), len(bset.labels),
     )
 
+    ranking_cfg = _resolve_ranking_config(cfg)
+
     run_full_ranking_for_set(
         bset=bset,
         workflow_dir=Path(cfg.paths.workflow_dir),
         output_root=Path(cfg.paths.output_root),
-        aggregation=str(cfg.analysis.aggregation),
-        rrf_k=int(cfg.analysis.rrf_k),
+        aggregation=ranking_cfg.ensemble.aggregation,
+        rrf_k=ranking_cfg.ensemble.rrf_k,
         per_model_split=tuple(cfg.analysis.per_model_split),
+        include_models=ranking_cfg.ensemble.include,
+        weights=ranking_cfg.ensemble.weights,
     )
 
 

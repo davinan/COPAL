@@ -1,26 +1,31 @@
-"""Coordinate COPAL benchmark and label-free reporting."""
+"""Coordinate COPAL score collection, benchmark analysis, and label-free reporting."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 
+from copal.analysis.collection import collect_records
+from copal.analysis.metrics import (
+    DEFAULT_AGGREGATION,
+    DEFAULT_RRF_K,
+    RankingConfig,
+)
 from copal.analysis.normalization import (
     _normalize_ensemble,
     _normalize_rankings,
-    apply_global_suffix_exclusion,
-    load_no_leakage_names,
-    normalize_inputs,
 )
 from copal.analysis.ranking import (
-    DEFAULT_AGGREGATION,
-    DEFAULT_RRF_K,
     ENSEMBLE_CSV_NAME,
     MODEL_NAME_MAP,
+    PROCESSED_CSV_NAME,
     RANKINGS_CSV_NAME,
     build_ablation_table,
     make_ensemble_ranking,
+    run_postprocess,
 )
 from copal.analysis.reports import (
     SCORE_COL_BY_MODEL,
@@ -36,7 +41,6 @@ from copal.analysis.reports import (
     build_score_vs_rank_correlation,
     build_score_vs_true_rank,
     build_true_rank_lookup,
-    compute_avg_agreement_all,
     write_results_csv,
 )
 from copal.analysis.sets import BenchmarkSet
@@ -44,37 +48,100 @@ from copal.analysis.sets import BenchmarkSet
 log = logging.getLogger(__name__)
 
 
-def load_inputs(
-    input_dir: Path,
-    ligands_path: Path,
-    ablation_path: Path,
-    labels_path: Path,
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load labels, rankings, ensemble, ligands, ablation from paths."""
-    labels = pd.read_csv(labels_path)
-    rankings = pd.read_csv(input_dir / RANKINGS_CSV_NAME)
-    ensemble = pd.read_csv(input_dir / ENSEMBLE_CSV_NAME)
-    ligands = pd.read_csv(ligands_path)
-    print("Loading ablation table from", ablation_path)
-    ablation = pd.read_csv(ablation_path)
-    return labels, rankings, ensemble, ligands, ablation
+def collect_and_postprocess(
+    *,
+    workflow_dir: Path,
+    basepath: Path | None = None,
+    input_csv: Path | None = None,
+    af3_basepath: Path | None = None,
+    af3_iptm_source: Literal["base", "json"] = "json",
+    processed_name: str = PROCESSED_CSV_NAME,
+    ligands_path: Path | None = None,
+    labels_path: Path | None = None,
+    expected_ligand_count: int | None = None,
+    ranking_config: RankingConfig | None = None,
+    aggregation: str = DEFAULT_AGGREGATION,
+    rrf_k: int = DEFAULT_RRF_K,
+    skip_rankings: bool = False,
+    skip_ensemble: bool = False,
+    skip_ablation: bool = False,
+    skip_done_json: bool = False,
+) -> Path:
+    """Collect raw model scores (unless `input_csv` is supplied) and write ranking tables."""
+    workflow_dir = Path(workflow_dir)
+    workflow_dir.mkdir(parents=True, exist_ok=True)
+
+    if input_csv is not None:
+        processed_csv = Path(input_csv)
+        if not processed_csv.exists():
+            raise FileNotFoundError(f"Pre-collected CSV not found: {processed_csv}")
+        print(f"Skipping collection; using pre-collected CSV: {processed_csv}")
+    else:
+        if basepath is None:
+            raise ValueError("Provide either --basepath (organized store) or --input-csv.")
+        all_df = collect_records(
+            Path(basepath),
+            af3_basepath=Path(af3_basepath) if af3_basepath is not None else None,
+            af3_iptm_source=af3_iptm_source,
+        )
+        processed_csv = workflow_dir / processed_name
+        all_df.to_csv(processed_csv, index=False)
+        print(f"Wrote {processed_csv} ({len(all_df)} rows)")
+
+    if expected_ligand_count is not None:
+        resolved_count = expected_ligand_count
+    elif ligands_path is not None:
+        resolved_count = len(pd.read_csv(ligands_path))
+        print(f"expected_ligand_count = {resolved_count} (from {Path(ligands_path).name})")
+    else:
+        resolved_count = 58
+
+    run_postprocess(
+        processed_csv,
+        workflow_dir,
+        labels_path=Path(labels_path) if labels_path is not None else None,
+        skip_rankings=skip_rankings,
+        skip_ensemble=skip_ensemble,
+        skip_ablation=skip_ablation,
+        skip_done_json=skip_done_json,
+        expected_ligand_count=resolved_count,
+        aggregation=aggregation,
+        rrf_k=rrf_k,
+        ranking_config=ranking_config,
+    )
+    return processed_csv
 
 
 def _derive_ensemble(
     rankings: pd.DataFrame,
     aggregation: str,
     rrf_k: int,
+    *,
+    include_models: tuple[str, ...] | list[str] | None = None,
+    weights: Mapping[str, float] | None = None,
 ) -> pd.DataFrame:
-    """Re-derive the ensemble ranking from per-model rankings with a custom aggregation."""
-    models = sorted(set(rankings["model"]).intersection(MODEL_NAME_MAP.keys()))
+    """Re-derive the ensemble ranking from per-model rankings with custom aggregation/weights."""
+    present = sorted(set(rankings["model"].astype(str).str.lower().unique()))
+    if include_models is not None:
+        wanted = {m.strip().lower() for m in include_models}
+        models = [m for m in present if m in wanted]
+    else:
+        models = [m for m in present if m in MODEL_NAME_MAP] or present
     if not models:
-        raise ValueError("rankings contains no recognized model names; cannot derive ensemble.")
-    ensemble = make_ensemble_ranking(rankings, models, aggregation=aggregation, rrf_k=rrf_k)
+        raise ValueError("rankings contains no matching model names; cannot derive ensemble.")
+    ensemble = make_ensemble_ranking(
+        rankings, models, aggregation=aggregation, rrf_k=rrf_k, weights=weights
+    )
     return _normalize_ensemble(ensemble)
 
 
 def _load_workflow_rankings(
-    workflow_dir: Path, aggregation: str, rrf_k: int,
+    workflow_dir: Path,
+    aggregation: str,
+    rrf_k: int,
+    *,
+    include_models: tuple[str, ...] | list[str] | None = None,
+    weights: Mapping[str, float] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Read the canonical ranking tables and apply the requested aggregation."""
     rankings_csv = workflow_dir / RANKINGS_CSV_NAME
@@ -87,12 +154,29 @@ def _load_workflow_rankings(
     rankings = _normalize_rankings(pd.read_csv(rankings_csv))
     ensemble = _normalize_ensemble(pd.read_csv(ensemble_csv))
 
-    if aggregation != DEFAULT_AGGREGATION:
-        log.info(
-            "Aggregation %r differs from cached default %r; re-deriving ensemble in memory.",
-            aggregation, DEFAULT_AGGREGATION,
+    needs_rederive = (
+        aggregation != DEFAULT_AGGREGATION
+        or bool(weights)
+        or (
+            include_models is not None
+            and set(m.lower() for m in include_models)
+            != set(rankings["model"].astype(str).str.lower().unique())
         )
-        ensemble = _derive_ensemble(rankings, aggregation, rrf_k)
+    )
+    if needs_rederive:
+        log.info(
+            "Re-deriving ensemble in memory (aggregation=%r, weights=%r, include=%r).",
+            aggregation,
+            dict(weights or {}),
+            include_models,
+        )
+        ensemble = _derive_ensemble(
+            rankings,
+            aggregation,
+            rrf_k,
+            include_models=include_models,
+            weights=weights,
+        )
     return rankings, ensemble
 
 
@@ -105,6 +189,8 @@ def run_analysis_for_set(
     per_model_split: tuple[str, ...] = ("AF3", "Boltz2", "Boltz2Affinity", "RF3"),
     skip_ablation: bool = False,
     chem_sim_matrix_path: Path | None = None,
+    include_models: tuple[str, ...] | None = None,
+    weights: Mapping[str, float] | None = None,
 ) -> None:
     """Produce every analysis artifact for ONE resolved benchmark set.
 
@@ -112,8 +198,6 @@ def run_analysis_for_set(
     confidence, leakage, and suffix. No internal looping over conf or leakage.
     Outputs land under ``output_root / bset.name / <artifact_kind> / <file>.csv``.
     """
-
-
     if bset.is_empty():
         log.error("Benchmark set %r is empty; nothing to write.", bset.name)
         raise SystemExit(2)
@@ -121,7 +205,13 @@ def run_analysis_for_set(
     workflow_dir = Path(workflow_dir)
     output_root = Path(output_root)
 
-    rankings, ensemble = _load_workflow_rankings(workflow_dir, aggregation, rrf_k)
+    rankings, ensemble = _load_workflow_rankings(
+        workflow_dir,
+        aggregation,
+        rrf_k,
+        include_models=include_models,
+        weights=weights,
+    )
 
     base = output_root / bset.name
     dirs = {
@@ -162,7 +252,7 @@ def run_analysis_for_set(
         if not sim_path.exists():
             raise FileNotFoundError(
                 f"chem_sim_matrix path does not exist: {sim_path}. "
-                "Generate one with `copal sim-matrix method=<m>`."
+                "Generate one with `copal sim-matrix sim_matrix.method=<m>`."
             )
         sim_table = pd.read_csv(sim_path, index_col=0)
         log.info("Loaded chem-sim matrix %s (shape=%s)", sim_path, sim_table.shape)
@@ -198,7 +288,7 @@ def run_analysis_for_set(
 
     sr_tables: dict[str, pd.DataFrame] = {}
     for model_name in per_model_split:
-        if model_name not in SCORE_COL_BY_MODEL:
+        if model_name not in SCORE_COL_BY_MODEL and "score" not in rankings.columns:
             continue
         df = build_score_vs_true_rank(labels, rankings, model_name)
         write_results_csv(df, dirs["score_vs_rank"] / f"{model_name}.csv")
@@ -212,7 +302,7 @@ def run_analysis_for_set(
         dirs["full_rankings"] / "full_rankings.csv",
     )
 
-    available_models = sorted(set(rankings["model"]).intersection(MODEL_NAME_MAP.keys()))
+    available_models = sorted(set(rankings["model"].astype(str).str.lower().unique()))
     if skip_ablation:
         log.info("skip_ablation set; skipping ablation for set %r.", bset.name)
     elif len(available_models) < 2:
@@ -224,7 +314,11 @@ def run_analysis_for_set(
         abl_pool = labels[labels["true_ahl_id"].notna()].copy()
         abl_pool["luxr"] = abl_pool["LuxR_name"]
         abl_table = build_ablation_table(
-            rankings, abl_pool, aggregation=aggregation, rrf_k=rrf_k,
+            rankings,
+            abl_pool,
+            aggregation=aggregation,
+            rrf_k=rrf_k,
+            weights=weights,
         )
         abl_table.to_csv(dirs["ablation"] / "ablation_table_raw.csv", index=False)
         abl_summary = build_ablation_summary(abl_table)
@@ -243,6 +337,8 @@ def run_full_ranking_for_set(
     aggregation: str = DEFAULT_AGGREGATION,
     rrf_k: int = DEFAULT_RRF_K,
     per_model_split: tuple[str, ...] = ("AF3", "Boltz2", "Boltz2Affinity", "RF3"),
+    include_models: tuple[str, ...] | None = None,
+    weights: Mapping[str, float] | None = None,
 ) -> None:
     """Emit stylized per-model + ensemble ranking .xlsx files (and full_rankings.csv).
 
@@ -254,10 +350,15 @@ def run_full_ranking_for_set(
     mode (both empty — synthesized from rankings; yellow-fill on true AHL is
     naturally skipped, mpKT-based orange/green coloring still renders).
     """
-
     workflow_dir = Path(workflow_dir)
     output_root = Path(output_root)
-    rankings, ensemble = _load_workflow_rankings(workflow_dir, aggregation, rrf_k)
+    rankings, ensemble = _load_workflow_rankings(
+        workflow_dir,
+        aggregation,
+        rrf_k,
+        include_models=include_models,
+        weights=weights,
+    )
 
     if bset.labels.empty:
         log.info("Inference mode: synthesizing labels from rankings (no true_ahl_id).")
@@ -289,8 +390,6 @@ def run_full_ranking_for_set(
     full_dir = output_root / bset.name / "full_rankings"
     full_dir.mkdir(parents=True, exist_ok=True)
 
-    # mpKT per LuxR (drives orange/green fill in the .xlsx). In inference mode
-    # ensemble_true is empty -> "Ensemble True AHL Ranking" column is all NaN.
     lookup = build_true_rank_lookup(labels, rankings, ensemble)
     ensemble_true = (
         lookup[lookup["model_name"] == "Ensemble"][["LuxR_name", "true_rank"]]
@@ -317,224 +416,3 @@ def run_full_ranking_for_set(
         "run_full_ranking_for_set complete: set=%r n_luxrs=%d out=%s",
         bset.name, int(labels["LuxR_name"].nunique()), full_dir,
     )
-
-
-def run_generate(
-    workflow_dir: Path,
-    output_root: Path,
-    labels_path: Path,
-    ligands_path: Path,
-    ablation_path: Path | None = None,
-    no_leakage_path: Path | None = None,
-    aggregation: str = DEFAULT_AGGREGATION,
-    rrf_k: int = DEFAULT_RRF_K,
-) -> None:
-    """
-    Read rankings, ensemble, ablation, labels, ligands from workflow_dir (and ablation_path);
-    write analysis CSVs under output_root.
-    """
-    if ablation_path is None:
-        ablation_path = workflow_dir / "ablation_table.csv"
-
-    no_leakage_names: set[str] | None = None
-    if no_leakage_path is not None and no_leakage_path.exists():
-        no_leakage_names = load_no_leakage_names(no_leakage_path)
-        print(f"Loaded {len(no_leakage_names)} no-leakage LuxR names from {no_leakage_path}")
-
-    labels_raw, rankings_raw, ensemble_raw, ligands_raw, ablation_raw = load_inputs(
-        workflow_dir,
-        ligands_path,
-        ablation_path,
-        labels_path,
-    )
-    labels, rankings, ensemble, ligands = normalize_inputs(
-        labels_raw, rankings_raw, ensemble_raw, ligands_raw
-    )
-    labels = apply_global_suffix_exclusion(labels)
-
-    ranking_dir = output_root / "ranking_performance"
-    acyl_dir = output_root / "acyl_moiety"
-    mcs_dir = output_root / "chemical_similarity"
-    mpkt_dir = output_root / "mpkt"
-    full_dir = output_root / "full_rankings"
-    ablation_dir = output_root / "ablation"
-    for d in [ranking_dir, acyl_dir, mcs_dir, mpkt_dir, full_dir, ablation_dir]:
-        d.mkdir(parents=True, exist_ok=True)
-
-    for conf in [1, 2, 3]:
-        subset = labels[
-            (labels["split"].str.upper() == "REFAHL") & (labels["confidence"] == conf)
-        ].copy()
-        subset = subset.drop_duplicates(
-            subset=["LuxR_name", "split", "confidence"]
-        )
-        true_rank_lookup = build_true_rank_lookup(subset, rankings, ensemble)
-
-        perf_df = build_ranking_performance(subset, true_rank_lookup)
-        perf_path = ranking_dir / f"ranking_performance_conf{conf}.csv"
-        write_results_csv(perf_df, perf_path)
-
-        chem_df = build_acyl_moiety(subset, ligands, true_rank_lookup)
-        chem_path = acyl_dir / f"acyl_moiety_conf{conf}.csv"
-        write_results_csv(chem_df, chem_path)
-        if conf == 1:
-            for model_name in ["AF3", "Boltz2", "Boltz2Affinity", "RF3"]:
-                model_chem_df = build_acyl_moiety(
-                    subset,
-                    ligands,
-                    true_rank_lookup,
-                    rank_model_name=model_name,
-                )
-                model_chem_path = acyl_dir / f"acyl_moiety_conf1_{model_name}.csv"
-                write_results_csv(model_chem_df, model_chem_path)
-
-        mcs_df = build_chemical_similarity(subset, ensemble, ligands)
-        mcs_path = mcs_dir / f"chemical_similarity_conf{conf}.csv"
-        write_results_csv(mcs_df, mcs_path)
-
-        # No-leakage subset for conf=1
-        if conf == 1 and no_leakage_names is not None:
-            nl_subset = subset[subset["LuxR_name"].isin(no_leakage_names)].copy()
-            nl_true_rank_lookup = build_true_rank_lookup(nl_subset, rankings, ensemble)
-
-            nl_perf_df = build_ranking_performance(nl_subset, nl_true_rank_lookup)
-            write_results_csv(
-                nl_perf_df,
-                ranking_dir / "ranking_performance_conf1_no_leakage.csv",
-            )
-
-            nl_chem_df = build_acyl_moiety(nl_subset, ligands, nl_true_rank_lookup)
-            write_results_csv(
-                nl_chem_df,
-                acyl_dir / "acyl_moiety_conf1_no_leakage.csv",
-            )
-            for model_name in ["AF3", "Boltz2", "Boltz2Affinity", "RF3"]:
-                nl_model_chem_df = build_acyl_moiety(
-                    nl_subset, ligands, nl_true_rank_lookup,
-                    rank_model_name=model_name,
-                )
-                write_results_csv(
-                    nl_model_chem_df,
-                    acyl_dir / f"acyl_moiety_conf1_{model_name}_no_leakage.csv",
-                )
-
-            nl_mcs_df = build_chemical_similarity(nl_subset, ensemble, ligands)
-            write_results_csv(
-                nl_mcs_df,
-                mcs_dir / "chemical_similarity_conf1_no_leakage.csv",
-            )
-            print(f"Wrote no-leakage conf=1 outputs ({len(nl_subset)} LuxRs)")
-
-    mpkt_subset = labels[
-        (labels["split"].str.upper() == "REFAHL") & (labels["confidence"] == 1)
-    ].copy()
-    mpkt_subset = mpkt_subset.drop_duplicates(
-        subset=["LuxR_name", "split", "confidence"]
-    )
-    mpkt_true_lookup = build_true_rank_lookup(mpkt_subset, rankings, ensemble)
-    ensemble_true = mpkt_true_lookup[
-        mpkt_true_lookup["model_name"] == "Ensemble"
-    ][["LuxR_name", "true_rank"]].drop_duplicates()
-    mpkt_df = build_mpkt(mpkt_subset, rankings, ensemble_true)
-    mpkt_path = mpkt_dir / "mpkt.csv"
-    write_results_csv(mpkt_df, mpkt_path)
-    mpkt_quartile_df = build_mpkt_quartile_top6_success(mpkt_df)
-    mpkt_quartile_path = mpkt_dir / "mpkt_quartile_top6.csv"
-    mpkt_quartile_df.to_csv(mpkt_quartile_path, index=False)
-    build_mpkt_correlation_test(mpkt_df, mpkt_dir / "mpkt_correlation.csv")
-
-    if no_leakage_names is not None:
-        nl_mpkt_subset = mpkt_subset[mpkt_subset["LuxR_name"].isin(no_leakage_names)].copy()
-        nl_mpkt_true_lookup = build_true_rank_lookup(nl_mpkt_subset, rankings, ensemble)
-        nl_ensemble_true = nl_mpkt_true_lookup[
-            nl_mpkt_true_lookup["model_name"] == "Ensemble"
-        ][["LuxR_name", "true_rank"]].drop_duplicates()
-        nl_mpkt_df = build_mpkt(nl_mpkt_subset, rankings, nl_ensemble_true)
-        write_results_csv(nl_mpkt_df, mpkt_dir / "mpkt_no_leakage.csv")
-        nl_mpkt_quartile_df = build_mpkt_quartile_top6_success(nl_mpkt_df)
-        nl_mpkt_quartile_df.to_csv(
-            mpkt_dir / "mpkt_quartile_top6_no_leakage.csv", index=False
-        )
-        build_mpkt_correlation_test(
-            nl_mpkt_df, mpkt_dir / "mpkt_correlation_no_leakage.csv"
-        )
-        print(f"Wrote no-leakage mpkt outputs ({len(nl_mpkt_subset)} LuxRs)")
-
-    ablation_summary_df = build_ablation_summary(ablation_raw)
-    ablation_summary_path = ablation_dir / "ablation_table.csv"
-    ablation_summary_df.to_csv(ablation_summary_path, index=False)
-
-    if no_leakage_names is not None:
-        nl_labels_with_true = labels[
-            labels["true_ahl_id"].notna()
-            & (labels["split"].str.upper() == "REFAHL")
-            & (labels["confidence"] == 1)
-            & labels["LuxR_name"].isin(no_leakage_names)
-        ].copy()
-        nl_labels_with_true = nl_labels_with_true[
-            ~nl_labels_with_true["LuxR_name"].str.endswith(("SHORT", "MED", "LONG", "CORRECT"))
-        ]
-        nl_abl_df = nl_labels_with_true.copy()
-        nl_abl_df["luxr"] = nl_abl_df["LuxR_name"]
-        nl_ablation_table = build_ablation_table(
-            rankings, nl_abl_df, aggregation=aggregation, rrf_k=rrf_k,
-        )
-        nl_ablation_table.to_csv(ablation_dir / "ablation_table_raw_no_leakage.csv", index=False)
-        nl_ablation_summary = build_ablation_summary(nl_ablation_table)
-        nl_ablation_summary.to_csv(ablation_dir / "ablation_table_no_leakage.csv", index=False)
-        # Sorted: most models first, within group by AF3 > Boltz2 > B2A > RF3
-        sorted_cols = [
-            "top 5 success rate", "top 6 success rate", "top 3 success rate",
-            "top 1 success rate", "af3 included", "boltz2 included",
-            "boltz2 affinity included", "rf3 included",
-        ]
-        nl_sorted = nl_ablation_table.copy()
-        nl_sorted["_n"] = (
-            nl_sorted["af3 included"].astype(int)
-            + nl_sorted["boltz2 included"].astype(int)
-            + nl_sorted["boltz2 affinity included"].astype(int)
-            + nl_sorted["rf3 included"].astype(int)
-        )
-        nl_sorted = nl_sorted.sort_values(
-            ["_n", "af3 included", "boltz2 included", "boltz2 affinity included", "rf3 included"],
-            ascending=[False, False, False, False, False],
-        ).reset_index(drop=True)
-        nl_sorted[sorted_cols].to_csv(
-            ablation_dir / "sorted_ablation_full_no_leakage.csv", index=False
-        )
-        print(f"Wrote no-leakage ablation outputs ({len(nl_labels_with_true)} LuxRs)")
-
-    full_rankings_df = build_full_rankings(
-        labels, rankings, ensemble, ligands
-    )
-    full_path = full_dir / "all_splits.csv"
-    write_results_csv(full_rankings_df, full_path)
-
-    # Compute mpKT for ALL LuxRs in rankings (not filtered to RefAHL conf1 subset)
-    rank_pivot_all = (
-        rankings.pivot_table(
-            index=["luxr", "ahl"], columns="model", values="rank", aggfunc="first"
-        )
-        .reset_index()
-    )
-    model_rank_cols_all = [m for m in MODEL_NAME_MAP if m in rank_pivot_all.columns]
-    mpkt_all_recs = []
-    for luxr, group in rank_pivot_all.groupby("luxr"):
-        mpkt_all_recs.append({
-            "LuxR_name": luxr,
-            "mpKT": compute_avg_agreement_all(group, model_rank_cols_all),
-        })
-    mpkt_all_df = pd.DataFrame(mpkt_all_recs)
-
-    excel_models = [
-        ("AF3", "af3"),
-        ("Boltz2", "boltz2"),
-        ("Boltz2Affinity", "boltz2affinity"),
-        ("RF3", "rf3"),
-        ("ENSEMBLE", None),
-    ]
-    for display_name, model_key in excel_models:
-        excel_path = full_dir / f"{display_name}.xlsx"
-        build_ranked_excel(
-            model_key, rankings, ensemble, labels, ligands, mpkt_all_df, excel_path
-        )

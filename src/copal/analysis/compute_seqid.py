@@ -56,9 +56,9 @@ def run(cmd, **kwargs):
 def compute_pairwise_identity_and_coverage(aligner, seq1: str, seq2: str):
     alignment = aligner.align(seq1, seq2)[0]
     s1, s2 = alignment[0], alignment[1]
-    identical = sum(1 for a, b in zip(s1, s2) if a == b and a != "-")
+    identical = sum(1 for a, b in zip(s1, s2, strict=True) if a == b and a != "-")
     aln_len = len(s1)
-    aligned = sum(1 for a, b in zip(s1, s2) if a != "-" and b != "-")
+    aligned = sum(1 for a, b in zip(s1, s2, strict=True) if a != "-" and b != "-")
     coverage = aligned / max(len(seq1), len(seq2))
     return identical / aln_len, coverage
 
@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="Column in queries CSV holding the cognate ligand abbreviation.")
     ap.add_argument("--ligand-col-reference", default="cocrystal_ligand",
                     help="Column in references CSV holding the co-crystallized ligand.")
-    ap.add_argument("--exclude-suffix-rx", default=r"_(short|med|long)$",
+    ap.add_argument("--exclude-suffix-rx", default=r"_(?:short|med|long)$",
                     help="Regex; query IDs matching it are excluded (case-insensitive).")
     ap.add_argument("--blast-bin", default=None,
                     help="Directory containing blastp/makeblastdb (default: dir of `which blastp`).")
@@ -158,16 +158,16 @@ def main(argv: list[str] | None = None) -> None:
         tmp = Path(tmp)
         query_fa = tmp / "queries.fasta"
         subj_fa = tmp / "refs.fasta"
-        write_fasta(zip(queries_df[q_id_col], queries_df["seq"]), query_fa)
-        write_fasta(zip(refs_df[r_id_col], refs_df["seq"]), subj_fa)
+        write_fasta(zip(queries_df[q_id_col], queries_df["seq"], strict=True), query_fa)
+        write_fasta(zip(refs_df[r_id_col], refs_df["seq"], strict=True), subj_fa)
         print("Running BLAST...")
         blast_hits = run_blast(query_fa, subj_fa, tmp, blast_bin)
         print(f"BLAST returned {len(blast_hits)} (query, subject) hits")
 
     print("Computing pairwise global alignments...")
     aln_metrics: dict = {}
-    for qid, qseq in zip(queries_df[q_id_col], queries_df["seq"]):
-        for rid, rseq in zip(refs_df[r_id_col], refs_df["seq"]):
+    for qid, qseq in zip(queries_df[q_id_col], queries_df["seq"], strict=True):
+        for rid, rseq in zip(refs_df[r_id_col], refs_df["seq"], strict=True):
             aln_metrics[(qid, rid)] = compute_pairwise_identity_and_coverage(aligner, qseq, rseq)
 
     print("Building wide identity table...")

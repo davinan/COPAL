@@ -1,29 +1,10 @@
 #!/usr/bin/env python3
-"""
-LuxR benchmark analysis pipeline.
+"""Legacy argparse entrypoint and backwards-compatible import shim.
 
-Runs three phases in order:
-
-  1. Collect (optional): Gather raw benchmark records from basepath (and optionally
-     af3_basepath), optionally computing AF3 ipTM from JSON or using base-folder CSV
-     columns. Writes predictions.csv to the workflow directory.
-     Skipped if --input-csv is provided (use pre-collected CSV instead).
-
-  2. Postprocess: Read the processed CSV and labels; produce per_model_rankings.csv,
-     ensemble_rankings.csv, ablation_table.csv, and done_pairs.json in the workflow directory.
-
-  3. Generate: Read workflow outputs plus labels and ligands; write analysis CSVs
-     (ranking_performance, acyl_moiety, chemical_similarity, mpkt, full_rankings,
-     ablation) under --output-root.
-
-Main CLI options:
-  --input-csv       If provided, skip collection and use this file as the processed
-                    benchmark CSV for postprocessing.
-  --af3-iptm-source For collection: "base" = use AF3 ipTM from base-folder CSV columns;
-                    "json" = compute ipTM from *_confidences.json (default).
-  --workflow-dir    Directory for processed CSV (when collecting) and postprocess
-                    outputs (rankings, ensemble, ablation, done.json).
-  --output-root     Directory for generate outputs (ranking_performance, etc.).
+Prefer the modern CLI subcommands:
+    copal collect       — collect raw model scores and build ranking tables
+    copal analyze       — Hydra-driven benchmark analysis
+    copal full-ranking  — stylized ranking workbooks (label-free or benchmark)
 """
 from __future__ import annotations
 
@@ -32,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-# Preserve the historical Python imports as well as the module CLI.
+# Preserve historical Python imports for downstream paper scripts.
 from copal.analysis.chem_sim import get_rdkit, mcs_similarity_smiles  # noqa: F401
 from copal.analysis.collection import (  # noqa: F401
     collect_all_from_basepath,
@@ -91,11 +72,208 @@ from copal.analysis.reports import (  # noqa: F401
 )
 from copal.analysis.workflow import (  # noqa: F401
     _derive_ensemble,
-    load_inputs,
+    collect_and_postprocess,
     run_analysis_for_set,
     run_full_ranking_for_set,
-    run_generate,
 )
+
+
+def load_inputs(
+    input_dir: Path,
+    ligands_path: Path,
+    ablation_path: Path,
+    labels_path: Path,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Legacy loader: labels, rankings, ensemble, ligands, ablation from paths."""
+    labels = pd.read_csv(labels_path)
+    rankings = pd.read_csv(input_dir / RANKINGS_CSV_NAME)
+    ensemble = pd.read_csv(input_dir / ENSEMBLE_CSV_NAME)
+    ligands = pd.read_csv(ligands_path)
+    print("Loading ablation table from", ablation_path)
+    ablation = pd.read_csv(ablation_path)
+    return labels, rankings, ensemble, ligands, ablation
+
+
+def run_generate(
+    workflow_dir: Path,
+    output_root: Path,
+    labels_path: Path,
+    ligands_path: Path,
+    ablation_path: Path | None = None,
+    no_leakage_path: Path | None = None,
+    aggregation: str = DEFAULT_AGGREGATION,
+    rrf_k: int = DEFAULT_RRF_K,
+) -> None:
+    """Legacy multi-cohort report generator (superseded by `copal analyze`)."""
+    if ablation_path is None:
+        ablation_path = workflow_dir / "ablation_table.csv"
+
+    no_leakage_names: set[str] | None = None
+    if no_leakage_path is not None and no_leakage_path.exists():
+        no_leakage_names = load_no_leakage_names(no_leakage_path)
+        print(f"Loaded {len(no_leakage_names)} no-leakage LuxR names from {no_leakage_path}")
+
+    labels_raw, rankings_raw, ensemble_raw, ligands_raw, ablation_raw = load_inputs(
+        workflow_dir,
+        ligands_path,
+        ablation_path,
+        labels_path,
+    )
+    labels, rankings, ensemble, ligands = normalize_inputs(
+        labels_raw, rankings_raw, ensemble_raw, ligands_raw
+    )
+    labels = apply_global_suffix_exclusion(labels)
+
+    ranking_dir = output_root / "ranking_performance"
+    acyl_dir = output_root / "acyl_moiety"
+    mcs_dir = output_root / "chemical_similarity"
+    mpkt_dir = output_root / "mpkt"
+    full_dir = output_root / "full_rankings"
+    ablation_dir = output_root / "ablation"
+    for d in [ranking_dir, acyl_dir, mcs_dir, mpkt_dir, full_dir, ablation_dir]:
+        d.mkdir(parents=True, exist_ok=True)
+
+    for conf in [1, 2, 3]:
+        subset = labels[
+            (labels["split"].str.upper() == "REFAHL") & (labels["confidence"] == conf)
+        ].copy()
+        subset = subset.drop_duplicates(
+            subset=["LuxR_name", "split", "confidence"]
+        )
+        true_rank_lookup = build_true_rank_lookup(subset, rankings, ensemble)
+
+        write_results_csv(
+            build_ranking_performance(subset, true_rank_lookup),
+            ranking_dir / f"ranking_performance_conf{conf}.csv",
+        )
+        write_results_csv(
+            build_acyl_moiety(subset, ligands, true_rank_lookup),
+            acyl_dir / f"acyl_moiety_conf{conf}.csv",
+        )
+        if conf == 1:
+            for model_name in ["AF3", "Boltz2", "Boltz2Affinity", "RF3"]:
+                write_results_csv(
+                    build_acyl_moiety(
+                        subset, ligands, true_rank_lookup, rank_model_name=model_name
+                    ),
+                    acyl_dir / f"acyl_moiety_conf1_{model_name}.csv",
+                )
+
+        write_results_csv(
+            build_chemical_similarity(subset, ensemble, ligands),
+            mcs_dir / f"chemical_similarity_conf{conf}.csv",
+        )
+
+        if conf == 1 and no_leakage_names is not None:
+            nl_subset = subset[subset["LuxR_name"].isin(no_leakage_names)].copy()
+            nl_true_rank_lookup = build_true_rank_lookup(nl_subset, rankings, ensemble)
+            write_results_csv(
+                build_ranking_performance(nl_subset, nl_true_rank_lookup),
+                ranking_dir / "ranking_performance_conf1_no_leakage.csv",
+            )
+            write_results_csv(
+                build_acyl_moiety(nl_subset, ligands, nl_true_rank_lookup),
+                acyl_dir / "acyl_moiety_conf1_no_leakage.csv",
+            )
+            for model_name in ["AF3", "Boltz2", "Boltz2Affinity", "RF3"]:
+                write_results_csv(
+                    build_acyl_moiety(
+                        nl_subset, ligands, nl_true_rank_lookup, rank_model_name=model_name
+                    ),
+                    acyl_dir / f"acyl_moiety_conf1_{model_name}_no_leakage.csv",
+                )
+            write_results_csv(
+                build_chemical_similarity(nl_subset, ensemble, ligands),
+                mcs_dir / "chemical_similarity_conf1_no_leakage.csv",
+            )
+            print(f"Wrote no-leakage conf=1 outputs ({len(nl_subset)} LuxRs)")
+
+    mpkt_subset = labels[
+        (labels["split"].str.upper() == "REFAHL") & (labels["confidence"] == 1)
+    ].copy().drop_duplicates(subset=["LuxR_name", "split", "confidence"])
+    mpkt_true_lookup = build_true_rank_lookup(mpkt_subset, rankings, ensemble)
+    ensemble_true = mpkt_true_lookup[
+        mpkt_true_lookup["model_name"] == "Ensemble"
+    ][["LuxR_name", "true_rank"]].drop_duplicates()
+    mpkt_df = build_mpkt(mpkt_subset, rankings, ensemble_true)
+    write_results_csv(mpkt_df, mpkt_dir / "mpkt.csv")
+    build_mpkt_quartile_top6_success(mpkt_df).to_csv(
+        mpkt_dir / "mpkt_quartile_top6.csv", index=False
+    )
+    build_mpkt_correlation_test(mpkt_df, mpkt_dir / "mpkt_correlation.csv")
+
+    if no_leakage_names is not None:
+        nl_mpkt_subset = mpkt_subset[mpkt_subset["LuxR_name"].isin(no_leakage_names)].copy()
+        nl_mpkt_true_lookup = build_true_rank_lookup(nl_mpkt_subset, rankings, ensemble)
+        nl_ensemble_true = nl_mpkt_true_lookup[
+            nl_mpkt_true_lookup["model_name"] == "Ensemble"
+        ][["LuxR_name", "true_rank"]].drop_duplicates()
+        nl_mpkt_df = build_mpkt(nl_mpkt_subset, rankings, nl_ensemble_true)
+        write_results_csv(nl_mpkt_df, mpkt_dir / "mpkt_no_leakage.csv")
+        build_mpkt_quartile_top6_success(nl_mpkt_df).to_csv(
+            mpkt_dir / "mpkt_quartile_top6_no_leakage.csv", index=False
+        )
+        build_mpkt_correlation_test(
+            nl_mpkt_df, mpkt_dir / "mpkt_correlation_no_leakage.csv"
+        )
+        print(f"Wrote no-leakage mpkt outputs ({len(nl_mpkt_subset)} LuxRs)")
+
+    build_ablation_summary(ablation_raw).to_csv(
+        ablation_dir / "ablation_table.csv", index=False
+    )
+
+    if no_leakage_names is not None:
+        nl_labels_with_true = labels[
+            labels["true_ahl_id"].notna()
+            & (labels["split"].str.upper() == "REFAHL")
+            & (labels["confidence"] == 1)
+            & labels["LuxR_name"].isin(no_leakage_names)
+        ].copy()
+        nl_labels_with_true = nl_labels_with_true[
+            ~nl_labels_with_true["LuxR_name"].str.endswith(("SHORT", "MED", "LONG", "CORRECT"))
+        ]
+        nl_abl_df = nl_labels_with_true.copy()
+        nl_abl_df["luxr"] = nl_abl_df["LuxR_name"]
+        nl_ablation_table = build_ablation_table(
+            rankings, nl_abl_df, aggregation=aggregation, rrf_k=rrf_k,
+        )
+        nl_ablation_table.to_csv(ablation_dir / "ablation_table_raw_no_leakage.csv", index=False)
+        build_ablation_summary(nl_ablation_table).to_csv(
+            ablation_dir / "ablation_table_no_leakage.csv", index=False
+        )
+        print(f"Wrote no-leakage ablation outputs ({len(nl_labels_with_true)} LuxRs)")
+
+    write_results_csv(
+        build_full_rankings(labels, rankings, ensemble, ligands),
+        full_dir / "all_splits.csv",
+    )
+
+    rank_pivot_all = (
+        rankings.pivot_table(
+            index=["luxr", "ahl"], columns="model", values="rank", aggfunc="first"
+        )
+        .reset_index()
+    )
+    model_rank_cols_all = [m for m in MODEL_NAME_MAP if m in rank_pivot_all.columns]
+    mpkt_all_df = pd.DataFrame([
+        {
+            "LuxR_name": luxr,
+            "mpKT": compute_avg_agreement_all(group, model_rank_cols_all),
+        }
+        for luxr, group in rank_pivot_all.groupby("luxr")
+    ])
+
+    for display_name, model_key in [
+        ("AF3", "af3"),
+        ("Boltz2", "boltz2"),
+        ("Boltz2Affinity", "boltz2affinity"),
+        ("RF3", "rf3"),
+        ("ENSEMBLE", None),
+    ]:
+        build_ranked_excel(
+            model_key, rankings, ensemble, labels, ligands, mpkt_all_df,
+            full_dir / f"{display_name}.xlsx",
+        )
 
 
 def parse_args() -> argparse.Namespace:
@@ -103,110 +281,25 @@ def parse_args() -> argparse.Namespace:
         description="LuxR benchmark analysis: collect (optional), postprocess, generate CSVs.",
         epilog="If --input-csv is provided, collection is skipped and that file is used for postprocess.",
     )
-    # Collection (optional when --input-csv is set)
-    parser.add_argument(
-        "--input-csv",
-        type=Path,
-        default=None,
-        help="Pre-collected processed CSV; if set, skip collection and use this for postprocess.",
-    )
-    parser.add_argument(
-        "--basepath",
-        type=Path,
-        default=None,
-        help="Base directory for benchmark runs (required only when collection runs).",
-    )
-    parser.add_argument(
-        "--af3-basepath",
-        type=Path,
-        default=None,
-        help="Optional base directory for AF3 results (used only when collection runs).",
-    )
-    parser.add_argument(
-        "--af3-iptm-source",
-        choices=("base", "json"),
-        default="json",
-        help="For collection: use AF3 ipTM from base-folder CSV (base) or compute from JSON (json, default).",
-    )
-    # Workflow and output paths
-    parser.add_argument(
-        "--workflow-dir",
-        type=Path,
-        required=True,
-        help="Directory for processed CSV (when collecting) and postprocess outputs.",
-    )
-    parser.add_argument(
-        "--output-root",
-        type=Path,
-        required=True,
-        help="Root directory for generate outputs (ranking_performance, etc.).",
-    )
-    parser.add_argument(
-        "--processed-name",
-        default=PROCESSED_CSV_NAME,
-        help="Filename for processed benchmark CSV under workflow-dir (when collecting).",
-    )
-    # Data paths
-    parser.add_argument(
-        "--labels-path",
-        type=Path,
-        required=True,
-        help="Path to labels CSV (used by postprocess and generate).",
-    )
-    parser.add_argument(
-        "--ligands-path",
-        type=Path,
-        required=True,
-        help="Path to ligands CSV (used by generate).",
-    )
-    parser.add_argument(
-        "--ablation-path",
-        type=Path,
-        default=None,
-        help="Override ablation table path for generate (default: workflow-dir/ablation_table.csv).",
-    )
-    parser.add_argument(
-        "--no-leakage-csv",
-        type=Path,
-        default=None,
-        help="CSV with no-leakage LuxR subset (refahl_id column). "
-             "When provided, conf=1 outputs get additional _no_leakage variants.",
-    )
-    # Postprocess skip flags
+    parser.add_argument("--input-csv", type=Path, default=None)
+    parser.add_argument("--basepath", type=Path, default=None)
+    parser.add_argument("--af3-basepath", type=Path, default=None)
+    parser.add_argument("--af3-iptm-source", choices=("base", "json"), default="json")
+    parser.add_argument("--workflow-dir", type=Path, required=True)
+    parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--processed-name", default=PROCESSED_CSV_NAME)
+    parser.add_argument("--labels-path", type=Path, required=True)
+    parser.add_argument("--ligands-path", type=Path, required=True)
+    parser.add_argument("--ablation-path", type=Path, default=None)
+    parser.add_argument("--no-leakage-csv", type=Path, default=None)
     parser.add_argument("--skip-rankings", action="store_true")
     parser.add_argument("--skip-ensemble", action="store_true")
     parser.add_argument("--skip-ablation", action="store_true")
     parser.add_argument("--skip-done-json", action="store_true")
-    parser.add_argument(
-        "--skip-generate",
-        action="store_true",
-        help="Stop after postprocess; don't read rankings/ensemble CSVs or emit results/.",
-    )
-    parser.add_argument(
-        "--expected-ligand-count",
-        type=int,
-        default=None,
-        help="Override the 'all predictions present' guard in compute_all_rankings. "
-             "Defaults to the number of rows in the ligands CSV (58 for the paper benchmark).",
-    )
-    parser.add_argument(
-        "--aggregation",
-        type=str,
-        default=DEFAULT_AGGREGATION,
-        choices=AGGREGATIONS,
-        help=(
-            "How to aggregate per-model ranks into the ensemble score. "
-            f"The default is '{DEFAULT_AGGREGATION}'. 'rrf' is Reciprocal Rank Fusion, robust to one bad "
-            "model and aligned with top-k success. 'sum'/'mean'/'median'/"
-            "'min'/'max' are simple reductions over per-model ranks."
-        ),
-    )
-    parser.add_argument(
-        "--rrf-k",
-        type=int,
-        default=DEFAULT_RRF_K,
-        help=f"RRF damping constant (default {DEFAULT_RRF_K}; only used when --aggregation=rrf).",
-    )
+    parser.add_argument("--skip-generate", action="store_true")
+    parser.add_argument("--expected-ligand-count", type=int, default=None)
+    parser.add_argument("--aggregation", type=str, default=DEFAULT_AGGREGATION, choices=AGGREGATIONS)
+    parser.add_argument("--rrf-k", type=int, default=DEFAULT_RRF_K)
     return parser.parse_args()
 
 
@@ -215,48 +308,29 @@ def main() -> None:
 
     warnings.warn(
         "copal.analysis.pipeline.main() is deprecated; "
-        "use 'copal analyze' (Hydra-backed) instead.",
+        "use 'copal collect' and 'copal analyze' instead.",
         DeprecationWarning,
         stacklevel=2,
     )
     args = parse_args()
     workflow_dir = args.workflow_dir
 
-    if args.input_csv is not None:
-        processed_csv = Path(args.input_csv)
-        if not processed_csv.exists():
-            raise FileNotFoundError(f"Pre-collected CSV not found: {processed_csv}")
-        print(f"Skipping collection; using pre-collected CSV: {processed_csv}")
-    else:
-        workflow_dir.mkdir(parents=True, exist_ok=True)
-        all_df = collect_records(
-            args.basepath,
-            af3_basepath=args.af3_basepath,
-            af3_iptm_source=args.af3_iptm_source,
-        )
-        processed_csv = workflow_dir / args.processed_name
-        all_df.to_csv(processed_csv, index=False)
-        print(f"Wrote {processed_csv} ({len(all_df)} rows)")
-
-    if args.expected_ligand_count is not None:
-        expected_ligand_count = args.expected_ligand_count
-    else:
-        expected_ligand_count = len(pd.read_csv(args.ligands_path))
-        print(
-            f"expected_ligand_count = {expected_ligand_count} (from {args.ligands_path.name})"
-        )
-
-    run_postprocess(
-        processed_csv,
-        workflow_dir,
-        args.labels_path,
+    collect_and_postprocess(
+        workflow_dir=workflow_dir,
+        basepath=args.basepath,
+        input_csv=args.input_csv,
+        af3_basepath=args.af3_basepath,
+        af3_iptm_source=args.af3_iptm_source,
+        processed_name=args.processed_name,
+        ligands_path=args.ligands_path,
+        labels_path=args.labels_path,
+        expected_ligand_count=args.expected_ligand_count,
+        aggregation=args.aggregation,
+        rrf_k=args.rrf_k,
         skip_rankings=args.skip_rankings,
         skip_ensemble=args.skip_ensemble,
         skip_ablation=args.skip_ablation,
         skip_done_json=args.skip_done_json,
-        expected_ligand_count=expected_ligand_count,
-        aggregation=args.aggregation,
-        rrf_k=args.rrf_k,
     )
 
     if args.skip_generate:
@@ -268,9 +342,7 @@ def main() -> None:
     if not rankings_csv.exists() or not ensemble_csv.exists():
         missing = [p.name for p in (rankings_csv, ensemble_csv) if not p.exists()]
         print(
-            f"Skipping generate: required workflow CSV(s) missing ({', '.join(missing)}). "
-            "This typically means --skip-rankings/--skip-ensemble was set, or the "
-            "benchmark has fewer than 58 luxr_ahl pairs per receptor."
+            f"Skipping generate: required workflow CSV(s) missing ({', '.join(missing)})."
         )
         return
 
