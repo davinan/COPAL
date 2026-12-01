@@ -5,32 +5,33 @@ A `receptors.csv` file MUST have the columns:
     seq          — single-chain amino-acid sequence
 
 Optional columns:
-    msa_path        — path to a pre-built MSA (.a3m). If absent, the model
-                      runner generates an MSA at inference time.
-    chain_count     — integer number of identical chains (default 1, useful
-                      for homo-oligomers like LuxR dimers)
-    template_paths  — semicolon-separated list of template CIFs
+    msa_path     — path to a pre-built MSA (.a3m). If absent, the model
+                   runner generates an MSA at inference time.
+    chain_count  — positive integer number of identical protein chains
+                   (default 1; e.g., 2 for homo-dimers).
 
 A `ligands.csv` file MUST have the columns:
-    ligand_id  — unique string ID
-    smiles     — SMILES string
+    ligand_id    — unique string ID
+    smiles       — SMILES string
 
 Optional columns:
+    chain_count  — positive integer number of identical ligand copies
+                   (default 1; alias: `copies`).
     inchi, name, formula, mol_weight, etc. (passed through but unused).
 
 Backward-compatible aliases (auto-renamed on load):
     receptor_id ← LuxR_name, refahl_id, target
     seq         ← sequence
     ligand_id   ← AHLid, ahl_id, abbreviation
-    smiles      ← Isomeric SMILES, smi
+    smiles      ← Isomeric SMILES, smi, SMILES
+    chain_count ← copies (ligands CSV)
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 import pandas as pd
-
 
 _RECEPTOR_ALIASES = {
     "LuxR_name": "receptor_id",
@@ -46,6 +47,7 @@ _LIGAND_ALIASES = {
     "Isomeric SMILES": "smiles",
     "smi": "smiles",
     "SMILES": "smiles",
+    "copies": "chain_count",
 }
 
 
@@ -89,6 +91,32 @@ def _check_unique(df: pd.DataFrame, col: str, label: str) -> None:
         raise ValueError(f"{label}: column {col!r} has duplicate values: {dupes}")
 
 
+def _normalize_chain_count(df: pd.DataFrame, label: str) -> pd.DataFrame:
+    """Validate optional `chain_count` column (positive int, default 1)."""
+    if "chain_count" not in df.columns:
+        df["chain_count"] = 1
+        return df
+
+    parsed: list[int] = []
+    for raw in df["chain_count"]:
+        if pd.isna(raw) or str(raw).strip() == "":
+            parsed.append(1)
+            continue
+        try:
+            num = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{label}: invalid chain_count {raw!r}; expected positive integer."
+            ) from exc
+        if not num.is_integer() or int(num) < 1:
+            raise ValueError(
+                f"{label}: invalid chain_count {raw!r}; expected positive integer >= 1."
+            )
+        parsed.append(int(num))
+    df["chain_count"] = parsed
+    return df
+
+
 def load_receptors_csv(path: str | Path) -> pd.DataFrame:
     """Load and validate a receptors CSV. Returns a normalized DataFrame."""
     df = pd.read_csv(path)
@@ -98,7 +126,7 @@ def load_receptors_csv(path: str | Path) -> pd.DataFrame:
     df["seq"] = df["seq"].astype(str).str.strip()
     df = df[df["seq"].str.len() > 0].copy()
     _check_unique(df, "receptor_id", f"receptors CSV {path}")
-    return df
+    return _normalize_chain_count(df, f"receptors CSV {path}")
 
 
 def load_ligands_csv(path: str | Path) -> pd.DataFrame:
@@ -110,4 +138,4 @@ def load_ligands_csv(path: str | Path) -> pd.DataFrame:
     df["smiles"] = df["smiles"].astype(str).str.strip()
     df = df[df["smiles"].str.len() > 0].copy()
     _check_unique(df, "ligand_id", f"ligands CSV {path}")
-    return df
+    return _normalize_chain_count(df, f"ligands CSV {path}")

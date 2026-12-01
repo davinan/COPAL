@@ -1,7 +1,6 @@
 """Orchestrate input generation + SLURM submission across one or more models."""
 from __future__ import annotations
 
-import pickle
 from pathlib import Path
 
 from copal.runner.af3 import AF3Manager
@@ -59,15 +58,12 @@ class EnsembleManager:
         components_model_extras = components_model_extras or {}
         model_list_override = model_list_override or {}
 
-        with open(self.out_dir / "components.pkl", "wb") as fh:
-            pickle.dump(components, fh)
-
-        for model_id, model in zip(self.model_ids, self.models):
+        for model_id, model in zip(self.model_ids, self.models, strict=True):
             print(f"making inputs for {model_id}")
             list_override = model_list_override.get(model_id)
             extras = components_model_extras.get(model_id)
 
-            if list_override:
+            if list_override is not None:
                 model_components = [
                     {k: v for k, v in c.items() if k in list_override} for c in components
                 ]
@@ -79,7 +75,7 @@ class EnsembleManager:
                     {k: (v[0], extras.get(k)) for k, v in c.items()} for c in model_components
                 ]
 
-            print(f"list_override: {len(list_override) if list_override else 0}")
+            print(f"list_override: {len(list_override) if list_override is not None else 'all'}")
             print(f"model_components: {len(model_components)}")
             model.make_inputs(
                 model_components,
@@ -100,7 +96,7 @@ class EnsembleManager:
     def check_done(self, name: str, chunk) -> dict[str, bool]:
         return {
             mid: model.check_done(name, str(chunk))
-            for mid, model in zip(self.model_ids, self.models)
+            for mid, model in zip(self.model_ids, self.models, strict=True)
         }
 
     def get_all_models_commands(self) -> list[str]:

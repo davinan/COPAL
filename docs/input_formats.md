@@ -10,8 +10,7 @@ COPAL accepts two simple CSV files. Both are validated by
 | `receptor_id` | ✅ | string | Unique identifier (used in filenames). Stripped of whitespace. Must be unique across rows. |
 | `seq` | ✅ | string | Single-chain amino-acid sequence (one-letter codes). Empty rows are dropped on load. |
 | `msa_path` | optional | string | Path to a pre-built MSA in `.a3m` format. If omitted, the model runner will build one at inference time (requires MSA tooling per `INSTALLATION.md`). |
-| `chain_count` | optional | integer | Number of identical chains for homo-oligomers. Default 1. |
-| `template_paths` | optional | string | Semicolon-separated list of template CIF paths (AF3 only; pass-through). |
+| `chain_count` | optional | integer | Number of identical protein chains for homo-oligomers (≥ 1, default `1`). |
 
 ### Backward-compatible aliases
 
@@ -36,6 +35,7 @@ SdiA,MQDKDFFSWRRTMLLR...,1
 | ------ | -------- | ---- | ----------- |
 | `ligand_id` | ✅ | string | Unique identifier (used in filenames). |
 | `smiles` | ✅ | string | SMILES string. |
+| `chain_count` | optional | integer | Number of identical ligand copies per complex (≥ 1, default `1`; alias `copies`). |
 | `inchi`, `name`, `formula`, `mol_weight`, … | optional | any | Pass-through metadata; ignored by inference. |
 
 ### Backward-compatible aliases
@@ -44,6 +44,7 @@ SdiA,MQDKDFFSWRRTMLLR...,1
 | ---------- | ---------- |
 | `AHLid`, `ahl_id`, `abbreviation` | `ligand_id` |
 | `Isomeric SMILES`, `smi`, `SMILES` | `smiles` |
+| `copies` | `chain_count` |
 
 ### Example
 

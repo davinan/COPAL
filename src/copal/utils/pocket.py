@@ -14,7 +14,6 @@ import biotite.structure as struc
 import numpy as np
 from biotite.structure import AtomArray
 
-
 _DEFAULT_REF_CIF = (
     Path(__file__).resolve().parents[3] / "data" / "reference" / "4y17.cif"
 )
@@ -41,7 +40,9 @@ def get_contact_annotations(
     )
     contacts = cell_list.get_atoms(subj.coord, radius=thres, as_mask=True)
     subj_indices, obj_indices = np.where(contacts)
-    pairs = list(zip(annot_subj[subj_indices].tolist(), annot_obj[obj_indices].tolist()))
+    pairs = list(
+        zip(annot_subj[subj_indices].tolist(), annot_obj[obj_indices].tolist(), strict=True)
+    )
     seen: set = set()
     out_subj: list = []
     out_obj: list = []

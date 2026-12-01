@@ -1,11 +1,11 @@
 """Sequence alignment functions using biotite."""
 
 import subprocess
-from pathlib import Path
-import matplotlib.pyplot as plt
+
 import biotite.sequence as seq
 import biotite.sequence.align as align
 import biotite.sequence.graphics as graphics
+import matplotlib.pyplot as plt
 
 
 def extract_sequence_from_blastdb(db_path: str, seq_id: str) -> str:

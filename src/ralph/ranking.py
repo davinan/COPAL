@@ -1,7 +1,5 @@
 """Ranking aggregation functions for consensus ligand prediction."""
 
-from typing import Optional
-
 import numpy as np
 import pandas as pd
 
@@ -33,7 +31,7 @@ def aggregate_blast_hits(
 
 def aggregate_rankings(
     df_top: pd.DataFrame,
-    weight_col: Optional[str] = None,
+    weight_col: str | None = None,
     weight_col_min: float = 0.01,
     rrf_k: float = 0.0,
     power: float = 1.0,
@@ -102,9 +100,9 @@ def aggregate_rankings(
 
     out = pd.DataFrame({
         "name": list(scores.keys()),
-        "score": [scores[k] for k in scores.keys()],
-        "count": [counts[k] for k in scores.keys()],
-        "avg_position": [pos_sums[k] / counts[k] for k in scores.keys()],
+        "score": [scores[k] for k in scores],
+        "count": [counts[k] for k in scores],
+        "avg_position": [pos_sums[k] / counts[k] for k in scores],
     })
 
     out = out.sort_values(["score", "count"], ascending=[False, False]).reset_index(drop=True)

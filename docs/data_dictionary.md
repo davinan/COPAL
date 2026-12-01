@@ -79,32 +79,34 @@ Built by `copal predict`; one row per (receptor, ligand) pair.
 | ------ | ----- |
 | `target_name` | `<receptor_id>_<ligand_id>`. |
 | `protein_name`, `ligand_name` | Source IDs. |
+| `protein_copies`, `ligand_copies` | Chain copy counts used for AF3/Boltz2/RF3 input assembly (default `1`). |
 | `batch_id` | Integer batch index (controls SLURM array ID). |
 | `is_done_<model>` | True once the model's prediction artifacts exist. |
 
 ### `predictions.csv`
 
 The pre-collected raw prediction table — one row per (receptor, ligand,
-model, batch) prediction. Produced by the **collect** step (the deprecated
-`python -m copal.analysis.pipeline` entrypoint; see [`../REPRODUCE.md`](../REPRODUCE.md)
+model, batch) prediction. Produced by **`copal collect`** (see [`../REPRODUCE.md`](../REPRODUCE.md)
 Path B) or downloaded from the data archive. The most important columns:
 
 | Column | Notes |
 | ------ | ----- |
-| `protein_name` | Receptor ID. |
-| `ligand_name` | Ligand ID. |
+| `luxr` | Receptor ID (uppercased). |
+| `ahl` | Ligand ID (uppercased). |
+| `luxr_ahl` | Combined `<luxr>_<ahl>` pair key. |
 | `model` | `af3`, `boltz2`, `boltz2affinity`, or `rf3`. |
 | `batch_idx` | Per-prediction sample index (0–4 typically). |
-| `iptm` | Interface pTM. |
-| `min_pae_interface`, `pae_interface` | PAE-derived interface scores. |
+| `iptm` | Default interface pTM. |
+| `min_pae_interface`, `pae_interface` | Default PAE-derived interface scores. |
+| `iptm__<X>_<Y>`, `pae_interface__<X>_<Y>`, `min_pae_interface__<X>_<Y>` | Per-chain-pair interface metrics for variable-stoichiometry complexes (indexed in metric expressions as e.g. `iptm[A,B]`, `iptm[C,D]`). |
 | `affinity_pred_value*`, `affinity_probability_binary*` | Boltz2 affinity head outputs. |
 
 ### `per_model_rankings.csv`
 
-One row per (receptor, ligand, model) — the postprocess output and the
+One row per (receptor, ligand, model) — the `copal collect` output and the
 source of truth for all `copal analyze` artifacts. Columns: `rank`, `luxr`,
-`luxr_ahl`, `ahl`, `model`, `iptm`, `affinity_probability_binary` (the last
-populated only for `boltz2affinity` rows; `iptm` is blank for those).
+`luxr_ahl`, `ahl`, `model`, `score` (plus legacy `iptm` /
+`affinity_probability_binary` when using the default metrics).
 
 ### `ensemble_rankings.csv`
 

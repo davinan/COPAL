@@ -1,18 +1,22 @@
 # Pipeline overview
 
-COPAL is a six-subcommand CLI. A typical run flows:
+COPAL is a seven-subcommand CLI. A typical run flows:
 
 ```
-copal predict  →  copal organize  →  copal analyze     (benchmark)
-                                  └→  copal full-ranking (label-free)
+copal predict  →  copal organize  →  copal collect  →  copal analyze       (benchmark)
+                                                    └→  copal full-ranking  (label-free)
 
 copal sim-matrix   — one-off: precompute a ligand-similarity matrix
 copal seqid-filter — one-off: sequence-identity leakage filter
 ```
 
-- **`copal predict`** — schedule every receptor × ligand pair and emit
-  per-model inputs + a SLURM array (or run locally).
-- **`copal organize`** — gather raw model outputs into a hierarchical store.
+- **`copal predict`** — schedule every receptor × ligand pair (1:1 default or
+  variable stoichiometry) and emit per-model inputs + a SLURM array (or run locally).
+- **`copal organize`** — gather raw model outputs into a hierarchical store
+  (`--layout flat` or `--layout chunked`), extracting per-chain-pair metrics.
+- **`copal collect`** — collect confidence records into `predictions.csv` and
+  compute per-model and COPAL ensemble rankings with configurable metric
+  expressions and rank aggregations.
 - **`copal analyze`** — Hydra-driven benchmark analysis (needs ground-truth
   labels). Emits seven artifact groups.
 - **`copal full-ranking`** — Hydra-driven stylized ranking workbooks. Works
@@ -42,10 +46,10 @@ copal seqid-filter — one-off: sequence-identity leakage filter
                           copal organize
                        (raw outs/ → hierarchical store/)
                                    │
-                   ┌───────────────┴─── collect + postprocess ──────┐
-                   │  per_model_rankings.csv + ensemble_rankings.csv │
-                   │  in paths.workflow_dir                          │
-                   └───────────────┬───────────────────────────────┘
+                                   ▼
+                           copal collect
+              (per_model_rankings.csv + ensemble_rankings.csv
+                         in paths.workflow_dir)
                                    │
                        ┌───────────┴────────────┐
                        ▼                        ▼
@@ -59,16 +63,13 @@ copal seqid-filter — one-off: sequence-identity leakage filter
 Every analysis artifact derives from two CSVs in `paths.workflow_dir`:
 
 - **`per_model_rankings.csv`** — long form: one row per (LuxR, AHL, model)
-  with `rank`, `iptm`, `affinity_probability_binary`.
+  with `rank`, `score`, and legacy `iptm` / `affinity_probability_binary`.
 - **`ensemble_rankings.csv`** — the aggregated ensemble ranking.
 
-These are produced by the **postprocess** step. `copal analyze` runs
-postprocess only if `analysis.skip.postprocess=false` (default: `true`,
-i.e. it assumes the CSVs already exist). The **collect** step (raw outputs →
-`predictions.csv`, the input to postprocess) is *not* part of the Hydra
-`copal analyze`; it currently lives only in the deprecated
-`python -m copal.analysis.pipeline` entrypoint — see
-[`REPRODUCE.md`](../REPRODUCE.md) Path B.
+These are produced by **`copal collect`** (from raw organized outputs or from a
+pre-collected `predictions.csv`). `copal analyze` can also re-run postprocessing
+from a pre-collected CSV when `analysis.skip.postprocess=false` (default: `true`,
+assuming `copal collect` has already run).
 
 ## Working directory layout
 
@@ -80,7 +81,7 @@ under `paths.workflow_dir` (default `outputs_official_workflow/`) and
 run/                              # copal predict --out-dir
 ├── scheduled_ensemble.csv        # one row per (receptor, ligand)
 ├── inputs/{af3,boltz2,rf3}/      # per-model JSON / YAML
-├── sarray/copal.{cmds,sbatch}    # SLURM array script
+├── copal.{cmds,sbatch}    # SLURM array script
 └── outs/                         # raw model outputs
     ├── AF3/<chunk>/<name>/...
     ├── Boltz2/<chunk>/...

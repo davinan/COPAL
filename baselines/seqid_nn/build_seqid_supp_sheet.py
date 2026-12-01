@@ -132,7 +132,7 @@ def main() -> None:
     labels = pd.read_csv(args.labels)
     labels = labels[labels["seq"].notna() & (labels["seq"].astype(str).str.strip() != "")].copy()
     labels["_rid"] = labels["refahl_id"].apply(_norm)
-    seq_map = dict(zip(labels["_rid"], labels["seq"].astype(str).str.strip()))
+    seq_map = dict(zip(labels["_rid"], labels["seq"].astype(str).str.strip(), strict=True))
 
     no_leak_ids = set(pd.read_csv(args.no_leakage_csv)["refahl_id"].apply(_norm))
     db = build_leaked_db(labels, no_leak_ids, pool_set)

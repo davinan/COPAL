@@ -19,13 +19,38 @@ suitable for cheap O(1) lookups during benchmark analysis.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from copal.analysis.pipeline import get_rdkit
+_RDKIT = None
+
+
+def get_rdkit() -> tuple[Any, Any]:
+    """Lazy import of RDKit (Chem, rdFMCS) for MCS similarity."""
+    global _RDKIT
+    if _RDKIT is not None:
+        return _RDKIT
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdFMCS
+    except ImportError as exc:
+        raise RuntimeError("RDKit is required for MCS outputs.") from exc
+    _RDKIT = (Chem, rdFMCS)
+    return _RDKIT
+
+
+def mcs_similarity_smiles(
+    smiles_a: str, smiles_b: str, timeout: int = 10
+) -> float:
+    """Compute MCS-based similarity between two SMILES (common atoms / (|A| + |B| - common))."""
+    Chem, _ = get_rdkit()
+    mol_a = Chem.MolFromSmiles(smiles_a) if isinstance(smiles_a, str) else None
+    mol_b = Chem.MolFromSmiles(smiles_b) if isinstance(smiles_b, str) else None
+    return mcs_similarity(mol_a, mol_b, bond_mode="order", timeout=timeout)
 
 
 def _same_canonical(mol_a, mol_b) -> bool:
@@ -138,7 +163,7 @@ def compute_pairwise_matrix(
 
     ids: list[str] = []
     mols: list = []
-    for aid, smi in zip(ligands_df[id_col], ligands_df[smiles_col]):
+    for aid, smi in zip(ligands_df[id_col], ligands_df[smiles_col], strict=True):
         if not isinstance(smi, str):
             continue
         mol = Chem.MolFromSmiles(smi)
